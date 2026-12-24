@@ -1,7 +1,9 @@
 import Foundation
 import CoreLocation
 import CoreMotion
+import MapKit
 import Combine
+import AudioToolbox
 import UIKit
 
 final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -9,8 +11,13 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var currentAccuracyM: Double?
     @Published var followMode: Bool = true
     @Published var followReturnCountdownSec: Int = 0
-    @Published var isSatelliteMap: Bool = false
+    @Published var is3DMapMode: Bool = false
+    @Published var currentMapRegion: MKCoordinateRegion = MKCoordinateRegion(
+        center: CLLocationCoordinate2D(latitude: 23.85, longitude: 121.05),
+        span: MKCoordinateSpan(latitudeDelta: 0.4, longitudeDelta: 0.4)
+    )
 
+    @Published var activityMode: AppActivityMode = .trailRun
     @Published var savedRoutes: [GpxRoute] = []
     @Published var activeRoute: GpxRoute?
     @Published var activityState: ActivityState = .notStarted
@@ -20,7 +27,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var ascentM: Double = 0
     @Published var descentM: Double = 0
 
-    @Published var trailSettings: TrailRunSettings = TrailRunSettings()
+    @Published var trailSettings: TrailRunSettings = AppActivityMode.trailRun.defaultSettings
     @Published var trailSnapshot: TrailRunSnapshot = TrailRunSnapshot()
     @Published var completedLaps: [LapRecord] = []
     @Published var lastLapBannerText: String?
@@ -46,6 +53,9 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     let trailEngine = TrailRunEngine()
     let bleManager = BleSensorManager()
     let diagLogger = DiagnosticsLogger()
+    let offlineMapManager = OfflineMapManager()
+    let routePlanner = RoutePlannerEngine()
+    let watchBridge = GarminWatchBridge()
 
     private let locationManager = CLLocationManager()
     private let altimeter = CMAltimeter()
@@ -58,7 +68,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var followDragTimestamp: Date?
     private var lastAutoReportSentAt: Date?
     private let offRouteSettingsKey = "peaklink_offroute_settings"
-    private let trailSettingsKey = "peaklink_trail_settings"
+    private let activityModeKey = "peaklink_activity_mode"
 
     override init() {
         super.init()
@@ -66,7 +76,13 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         reportConfig = reportService.loadConfig()
         queuedReports = reportService.loadQueue()
         loadOffRouteSettings()
-        loadTrailSettings()
+
+        if let raw = UserDefaults.standard.string(forKey: activityModeKey),
+           let mode = AppActivityMode(rawValue: raw) {
+            activityMode = mode
+        }
+        loadModeSettings(for: activityMode)
+        routePlanner.profile = activityMode == .trailRun ? .trailRun : .hiking
 
         bleManager.onEvent = { [weak self] evt in
             self?.diagLogger.logEvent(evt)
@@ -77,21 +93,29 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
                 self?.toastMessage = alert
             }
             .store(in: &cancellables)
-        bleManager.objectWillChange
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
-            }
-            .store(in: &cancellables)
 
-        // 啟動時自動恢復未完成越野跑 Session
+        Publishers.MergeMany(
+            bleManager.objectWillChange.eraseToAnyPublisher(),
+            offlineMapManager.objectWillChange.eraseToAnyPublisher(),
+            routePlanner.objectWillChange.eraseToAnyPublisher(),
+            watchBridge.objectWillChange.eraseToAnyPublisher()
+        )
+        .sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        .store(in: &cancellables)
+
+        // 啟動時自動恢復未完成 Session
         if let saved = gpxManager.loadActiveSession(), !saved.trackSegments.flatMap({ $0 }).isEmpty {
             sessionId = saved.sessionId
+            activityMode = saved.activityMode ?? .trailRun
+            loadModeSettings(for: activityMode)
             liveTrackSegments = saved.trackSegments
             liveTrack = saved.trackSegments.flatMap { $0 }
             activityState = saved.activityState
             trailEngine.restore(from: saved)
             syncSnapshotFromEngine()
-            toastMessage = "已恢復未完成活動（\(liveTrack.count) 點・\(completedLaps.count) 圈）"
+            toastMessage = "已恢復未完成\(activityMode.label)（\(liveTrack.count) 點・\(completedLaps.count) 圈）"
             diagLogger.logEvent("session_restored:\(liveTrack.count)")
         } else {
             let recovered = gpxManager.loadUnfinishedTrack()
@@ -119,6 +143,65 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         startHeartbeatTimer()
     }
 
+    // MARK: 雙模式切換（各自獨立保存設定）
+    func switchActivityMode(_ mode: AppActivityMode) {
+        if activityState == .recording || activityState.isPausedState {
+            toastMessage = "⚠ 記錄進行中不可混用模式，請先存檔結束"
+            return
+        }
+        activityMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: activityModeKey)
+        loadModeSettings(for: mode)
+        routePlanner.profile = mode == .trailRun ? .trailRun : .hiking
+        diagLogger.logEvent("mode_switch:\(mode.rawValue)")
+        toastMessage = "已切換為「\(mode.label)」模式"
+    }
+
+    func handleIncomingUrl(_ url: URL) {
+        if let pkt = watchBridge.handleIncomingUrl(url) {
+            applyWatchPacketIfActive(pkt)
+        }
+    }
+
+    private func applyWatchPacketIfActive(_ pkt: WatchPacketPayload) {
+        if let lat = pkt.lat, let lon = pkt.lon {
+            currentLocation = GeoPoint(lat: lat, lon: lon, ele: pkt.alt)
+            currentAccuracyM = pkt.gps_accuracy
+        }
+        if let alt = pkt.alt, pkt.altitude_source == "barometer" {
+            baroAltitudeM = alt
+        }
+        if let cad = pkt.cadence {
+            liveCadenceSpm = cad
+        }
+        diagLogger.logEvent("watch_pkt:\(pkt.seq)")
+    }
+
+    private func modeSettingsKey(_ mode: AppActivityMode) -> String {
+        "peaklink_mode_settings_\(mode.rawValue)"
+    }
+
+    private func loadModeSettings(for mode: AppActivityMode) {
+        if let data = UserDefaults.standard.data(forKey: modeSettingsKey(mode)),
+           let s = try? JSONDecoder().decode(TrailRunSettings.self, from: data) {
+            trailSettings = s
+            trailEngine.settings = s
+        } else {
+            let def = mode.defaultSettings
+            trailSettings = def
+            trailEngine.settings = def
+        }
+    }
+
+    func updateTrailSettings(_ s: TrailRunSettings) {
+        trailSettings = s
+        trailEngine.settings = s
+        if let data = try? JSONEncoder().encode(s) {
+            UserDefaults.standard.set(data, forKey: modeSettingsKey(activityMode))
+        }
+    }
+
+    // MARK: 感測器與 1 秒心跳
     private func startMotionSensors() {
         if CMAltimeter.isRelativeAltitudeAvailable() {
             altimeter.startRelativeAltitudeUpdates(to: .main) { [weak self] data, _ in
@@ -138,7 +221,6 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
                 guard let self = self, let d = data else { return }
                 DispatchQueue.main.async {
                     if let cad = d.currentCadence {
-                        // iOS 回傳每秒步數，乘以 60 轉為每分鐘步頻 (spm)
                         self.liveCadenceSpm = max(0, Int((cad.doubleValue * 60.0).rounded()))
                     }
                 }
@@ -157,11 +239,11 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         let now = Date()
         let nowSec = now.timeIntervalSince1970
 
-        // 1. BLE 感測器逾時檢查
         bleManager.checkStaleness(now: now)
+        watchBridge.checkTimeout(now: now)
 
-        // 2. 地圖拖曳後 10 秒自動回歸跟隨模式
-        if !followMode, let dragTime = followDragTimestamp {
+        // 地圖拖曳後 10 秒自動回歸（規劃路線模式時暫停自動回歸）
+        if !routePlanner.isPlanning && !followMode, let dragTime = followDragTimestamp {
             let elapsed = now.timeIntervalSince(dragTime)
             let remain = max(0, 10 - Int(elapsed.rounded(.down)))
             followReturnCountdownSec = remain
@@ -175,7 +257,6 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             followReturnCountdownSec = 0
         }
 
-        // 3. 越野跑核心每秒運算
         if activityState == .recording || activityState == .autoPaused || activityState == .paused {
             let altVal = baroAltitudeM ?? currentLocation?.ele
             let altSrc = baroAltitudeM != nil ? "barometer" : "gps"
@@ -234,12 +315,10 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             )
         }
 
-        // 4. 定時報平安排程（僅在設定開啟且有設定 LINE 時運作）
+        // 定時自動報平安
         if reportConfig.autoReportEnabled && reportConfig.isConfigured && activityState == .recording {
             let intervalSec = max(60, reportConfig.autoReportIntervalMin * 60)
-            if lastAutoReportSentAt == nil {
-                lastAutoReportSentAt = now
-            }
+            if lastAutoReportSentAt == nil { lastAutoReportSentAt = now }
             let elapsed = Int(now.timeIntervalSince(lastAutoReportSentAt ?? now))
             nextAutoReportCountdownSec = max(0, intervalSec - elapsed)
             if elapsed >= intervalSec {
@@ -263,8 +342,8 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             let built = reportService.buildMessage(
                 template: .safeMoving,
                 customText: String(
-                    format: "【定時自動回報】3D %.2f km · 爬升 +%.0fm · EP %.2f",
-                    distance3dKm, ascentM, trailSnapshot.totalEp
+                    format: "【定時自動回報・%@】3D %.2f km · 爬升 +%.0fm · EP %.2f",
+                    activityMode.label, distance3dKm, ascentM, trailSnapshot.totalEp
                 ),
                 location: loc,
                 accuracyM: currentAccuracyM,
@@ -279,17 +358,29 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func onMapManualDrag() {
-        if followMode {
-            followMode = false
+        if followMode { followMode = false }
+        if !routePlanner.isPlanning {
+            followDragTimestamp = Date()
+            followReturnCountdownSec = 10
         }
-        followDragTimestamp = Date()
-        followReturnCountdownSec = 10
     }
 
     func recenterFollowMode() {
         followMode = true
         followDragTimestamp = nil
         followReturnCountdownSec = 0
+    }
+
+    func estimatedRemainingTimeLabel() -> String {
+        guard activeRoute != nil else { return "--" }
+        let remEp = offRouteEval.remainingDistKm + (offRouteEval.remainingAscentM / 100.0)
+        guard remEp > 0.05 else { return "已接近終點" }
+        let eph = (trailSnapshot.totalEph ?? 0) >= 2.0 ? (trailSnapshot.totalEph ?? 6.0) : 6.0
+        let totalMin = Int((remEp / eph) * 60.0)
+        if totalMin >= 60 {
+            return String(format: "約 %dh %dm", totalMin / 60, totalMin % 60)
+        }
+        return "約 \(totalMin) 分"
     }
 
     func toggleRecording() {
@@ -326,13 +417,13 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
             syncSnapshotFromEngine()
             persistCurrentSession()
-            diagLogger.logEvent("activity_start")
-            toastMessage = "開始越野跑記錄"
+            diagLogger.logEvent("activity_start:\(activityMode.rawValue)")
+            toastMessage = "開始\(activityMode.label)記錄"
         }
     }
 
     func triggerManualLap() {
-        guard activityState == .recording || activityState == .autoPaused || activityState == .paused else {
+        guard activityState == .recording || activityState.isPausedState else {
             toastMessage = "請先開始記錄"
             return
         }
@@ -371,7 +462,6 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             return
         }
 
-        // 若最後一圈有進行中資料，一併結算
         if trailEngine.snapshot.currentLapDist3dM >= 10 || trailEngine.snapshot.currentLapMovingSec >= 10 {
             _ = trailEngine.finishCurrentLap()
             syncSnapshotFromEngine()
@@ -381,7 +471,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         fmt.dateFormat = "yyyyMMdd_HHmm"
         let route = GpxRoute(
             id: sessionId,
-            name: "越野跑 \(fmt.string(from: Date()))",
+            name: "\(activityMode.label) \(fmt.string(from: Date()))",
             points: liveTrack,
             distanceKm: distance3dKm,
             ascentM: ascentM,
@@ -390,7 +480,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
             trackSegments: liveTrackSegments.filter { !$0.isEmpty },
             laps: completedLaps.sorted { $0.lapNumber < $1.lapNumber },
-            activityType: "trail_run",
+            activityType: activityMode.rawValue,
             totalEp: trailSnapshot.totalEp,
             totalEph: trailSnapshot.totalEph,
             gapModel: TrailRunEngine.gapModelVersion
@@ -406,7 +496,31 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         gpxManager.saveUnfinishedTrack([])
         activityState = .notStarted
         diagLogger.logEvent("activity_saved:\(route.name)")
-        toastMessage = "已儲存越野跑：\(route.name)"
+        toastMessage = "已儲存：\(route.name)"
+    }
+
+    func savePlannedRoute(customName: String) -> GpxRoute? {
+        guard let route = routePlanner.buildRoute(customName: customName) else {
+            toastMessage = "路線點數不足，無法儲存"
+            return nil
+        }
+        savedRoutes.insert(route, at: 0)
+        gpxManager.saveRoutes(savedRoutes)
+        selectActiveRoute(route)
+        routePlanner.isPlanning = false
+        routePlanner.clearAll()
+        toastMessage = "已儲存規劃路線：\(route.name)"
+        return route
+    }
+
+    func exportGpxTempUrl(route: GpxRoute) -> URL {
+        let safeName = route.name
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeName).gpx")
+        let xml = gpxManager.exportGpxXml(route: route)
+        try? xml.data(using: .utf8)?.write(to: url, options: .atomic)
+        return url
     }
 
     private func syncSnapshotFromEngine() {
@@ -439,7 +553,8 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             currentLapEqFlatDistM: trailSnapshot.currentLapEqFlatDistM,
             currentLapAscentM: trailSnapshot.currentLapAscentM,
             currentLapDescentM: trailSnapshot.currentLapDescentM,
-            savedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+            savedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            activityMode: activityMode
         )
         gpxManager.saveActiveSession(s)
     }
@@ -486,24 +601,6 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
            let s = try? JSONDecoder().decode(OffRouteSettings.self, from: data) {
             offRouteSettings = s
             offRouteDetector.settings = s
-        }
-    }
-
-    func updateTrailSettings(_ s: TrailRunSettings) {
-        trailSettings = s
-        trailEngine.settings = s
-        if let data = try? JSONEncoder().encode(s) {
-            UserDefaults.standard.set(data, forKey: trailSettingsKey)
-        }
-    }
-
-    private func loadTrailSettings() {
-        if let data = UserDefaults.standard.data(forKey: trailSettingsKey),
-           let s = try? JSONDecoder().decode(TrailRunSettings.self, from: data) {
-            trailSettings = s
-            trailEngine.settings = s
-        } else {
-            trailEngine.settings = trailSettings
         }
     }
 
@@ -575,6 +672,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     // MARK: CLLocationManagerDelegate
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last, loc.horizontalAccuracy >= 0 else { return }
+        if watchBridge.isUsingWatchSource { return }
         let gp = GeoPoint(
             lat: loc.coordinate.latitude,
             lon: loc.coordinate.longitude,
@@ -589,8 +687,13 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             offRouteEval = eval
             if eval.status == .confirmed || eval.status == .returning {
                 showOffRouteBanner = true
-                if eval.shouldAlertNow && offRouteSettings.phoneVibrate {
-                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                if eval.shouldAlertNow {
+                    if offRouteSettings.phoneVibrate {
+                        UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    }
+                    if offRouteSettings.phoneSound {
+                        AudioServicesPlaySystemSound(1005)
+                    }
                 }
             } else if eval.status == .rejoined && eval.shouldNotifyRejoined {
                 showOffRouteBanner = false

@@ -211,7 +211,7 @@ final class TrailRunEngine {
             let lowSpeed = speed3dEma < 0.25
             if noCadence && smallHoriz && smallAlt && lowSpeed {
                 stationaryStreakSec += 1
-                if stationaryStreakSec >= 5 {
+                if stationaryStreakSec >= max(3, settings.autoPauseStreakSec) {
                     nextState = .autoPaused
                     clearRollingWindowsOnPause()
                 }

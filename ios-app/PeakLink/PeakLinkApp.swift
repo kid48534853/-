@@ -9,6 +9,9 @@ struct PeakLinkApp: App {
             ContentView()
                 .environmentObject(appState)
                 .preferredColorScheme(.dark)
+                .onOpenURL { url in
+                    appState.handleIncomingUrl(url)
+                }
         }
     }
 }

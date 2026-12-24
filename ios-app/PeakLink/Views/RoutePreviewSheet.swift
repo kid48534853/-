@@ -54,6 +54,13 @@ struct RoutePreviewSheet: View {
                         .buttonStyle(.bordered)
                         .tint(PeakLinkTheme.accentBlue)
 
+                        ShareLink(item: appState.exportGpxTempUrl(route: route)) {
+                            Label("匯出／傳送至 Garmin", systemImage: "square.and.arrow.up")
+                                .font(.caption.bold())
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(PeakLinkTheme.accentPurple)
+
                         Spacer()
 
                         Button("開始導航") {

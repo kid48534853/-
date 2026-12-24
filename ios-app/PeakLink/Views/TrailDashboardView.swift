@@ -15,24 +15,27 @@ struct TrailDashboardView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
-                // 頂部狀態與控制列
+                // 頂部狀態與雙模式切換列
                 HStack {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(stateColor)
                             .frame(width: 10, height: 10)
-                        Text("越野跑 · \(appState.activityState.label)")
+                        Text("\(appState.activityMode.label) · \(appState.activityState.label)")
                             .font(.subheadline.bold())
                             .foregroundColor(PeakLinkTheme.textPrimary)
                     }
                     Spacer()
-                    Text(snap.altitudeSource == "barometer" ? "氣壓海拔" : "GPS 海拔")
-                        .font(.caption2.bold())
-                        .foregroundColor(PeakLinkTheme.accentBlue)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(PeakLinkTheme.bgElevated)
-                        .cornerRadius(8)
+                    Picker("模式", selection: Binding(
+                        get: { appState.activityMode },
+                        set: { appState.switchActivityMode($0) }
+                    )) {
+                        ForEach(AppActivityMode.allCases) { m in
+                            Text(m.label).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 130)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)

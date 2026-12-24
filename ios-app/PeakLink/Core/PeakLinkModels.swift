@@ -70,6 +70,45 @@ enum ActivityState: String, Codable {
     }
 }
 
+enum AppActivityMode: String, Codable, CaseIterable, Identifiable {
+    case trailRun = "trail_run"
+    case hiking = "hiking"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .trailRun: return "越野跑"
+        case .hiking: return "登山"
+        }
+    }
+
+    var defaultSettings: TrailRunSettings {
+        switch self {
+        case .trailRun:
+            return TrailRunSettings(
+                autoPauseEnabled: true,
+                paceWindowSec: 15,
+                rollingGapWindowSec: 60,
+                autoLapMeters: 1000,
+                showHorizontalPace: false,
+                gapModel: "trail_conservative_v1",
+                autoPauseStreakSec: 5
+            )
+        case .hiking:
+            return TrailRunSettings(
+                autoPauseEnabled: true,
+                paceWindowSec: 15,
+                rollingGapWindowSec: 120,
+                autoLapMeters: 0,
+                showHorizontalPace: false,
+                gapModel: "trail_conservative_v1",
+                autoPauseStreakSec: 10
+            )
+        }
+    }
+}
+
 struct TrailRunSettings: Codable, Equatable {
     var autoPauseEnabled: Bool = true
     var paceWindowSec: Int = 15
@@ -77,6 +116,7 @@ struct TrailRunSettings: Codable, Equatable {
     var autoLapMeters: Int = 1000 // 0=關閉, 500, 1000
     var showHorizontalPace: Bool = false
     var gapModel: String = "trail_conservative_v1"
+    var autoPauseStreakSec: Int = 5
 }
 
 struct LapRecord: Codable, Identifiable, Equatable {
@@ -160,6 +200,7 @@ struct PersistedTrailSession: Codable {
     var currentLapAscentM: Double
     var currentLapDescentM: Double
     var savedAtMs: Int64
+    var activityMode: AppActivityMode? = .trailRun
 }
 
 enum SensorConnectionState: String, Codable {
@@ -256,6 +297,7 @@ struct OffRouteSettings: Codable, Equatable {
     var thresholdMeters: Int = 30
     var repeatIntervalSec: Int = 180
     var phoneVibrate: Bool = true
+    var phoneSound: Bool = true
 }
 
 enum OffRouteStatus: String {

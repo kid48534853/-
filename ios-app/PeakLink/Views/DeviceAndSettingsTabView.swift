@@ -1,12 +1,107 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DeviceAndSettingsTabView: View {
     @EnvironmentObject var appState: AppState
     @State private var diagSizeLabel: String = ""
+    @State private var showMbtilesImporter = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("活動模式與 Garmin 手錶狀態") {
+                    Picker("目前活動模式", selection: Binding(
+                        get: { appState.activityMode },
+                        set: { appState.switchActivityMode($0) }
+                    )) {
+                        ForEach(AppActivityMode.allCases) { m in
+                            Text(m.label).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    HStack {
+                        Text("GPS 來源").font(.caption)
+                        Spacer()
+                        Text(appState.watchBridge.statusText)
+                            .font(.caption2.bold())
+                            .foregroundColor(appState.watchBridge.isUsingWatchSource ? PeakLinkTheme.accentGreen : PeakLinkTheme.accentBlue)
+                    }
+                    Text(appState.watchBridge.lastPacketAgeLabel())
+                        .font(.caption2)
+                        .foregroundColor(PeakLinkTheme.textSecondary)
+                }
+
+                Section("離線地圖與魯地圖管理") {
+                    Picker("目前地圖圖層", selection: Binding(
+                        get: { appState.offlineMapManager.layerMode },
+                        set: { appState.offlineMapManager.setLayerMode($0) }
+                    )) {
+                        ForEach(MapLayerMode.allCases) { m in
+                            Text(m.shortLabel).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    HStack {
+                        Text("魯地圖快取：\(appState.offlineMapManager.cacheSizeLabel)")
+                            .font(.caption)
+                        Spacer()
+                        Button("清除快取", role: .destructive) {
+                            appState.offlineMapManager.clearRudyCache()
+                        }
+                        .font(.caption2)
+                    }
+
+                    if appState.offlineMapManager.isPreloading {
+                        HStack {
+                            Text(appState.offlineMapManager.preloadProgressText)
+                                .font(.caption2)
+                                .foregroundColor(PeakLinkTheme.accentOrange)
+                            Spacer()
+                            Button("取消") { appState.offlineMapManager.cancelPreload() }
+                                .font(.caption2)
+                                .foregroundColor(PeakLinkTheme.accentRed)
+                        }
+                    } else {
+                        Button("預載目前地圖視野的魯地圖（Z12–Z15）") {
+                            appState.offlineMapManager.preloadRudyTiles(region: appState.currentMapRegion)
+                        }
+                        .font(.caption)
+                        .foregroundColor(PeakLinkTheme.accentGreen)
+                        if !appState.offlineMapManager.preloadProgressText.isEmpty {
+                            Text(appState.offlineMapManager.preloadProgressText)
+                                .font(.caption2)
+                                .foregroundColor(PeakLinkTheme.textSecondary)
+                        }
+                    }
+
+                    Button("匯入本機 .mbtiles 離線地圖") {
+                        showMbtilesImporter = true
+                    }
+                    .font(.caption)
+                    .foregroundColor(PeakLinkTheme.accentBlue)
+
+                    ForEach(appState.offlineMapManager.installedMaps) { map in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(map.fileName)
+                                    .font(.caption.bold())
+                                    .foregroundColor(appState.offlineMapManager.activeMbtilesName == map.fileName ? PeakLinkTheme.accentGreen : PeakLinkTheme.textPrimary)
+                                Text(map.sizeLabel)
+                                    .font(.caption2)
+                                    .foregroundColor(PeakLinkTheme.textSecondary)
+                            }
+                            Spacer()
+                            Button("啟用") { appState.offlineMapManager.activateMbtiles(map.fileName) }
+                                .font(.caption2)
+                                .foregroundColor(PeakLinkTheme.accentBlue)
+                            Button("刪除", role: .destructive) { appState.offlineMapManager.deleteMbtiles(map) }
+                                .font(.caption2)
+                        }
+                    }
+                }
+
                 Section("BLE 外接感測器（心跳帶／溫度計／電量）") {
                     Text(appState.bleManager.statusText)
                         .font(.caption)
@@ -75,7 +170,7 @@ struct DeviceAndSettingsTabView: View {
                     }
                 }
 
-                Section("越野跑設定") {
+                Section("\(appState.activityMode.label)專屬設定") {
                     Toggle("自動暫停（防陡上慢速誤停）", isOn: Binding(
                         get: { appState.trailSettings.autoPauseEnabled },
                         set: { v in var s = appState.trailSettings; s.autoPauseEnabled = v; appState.updateTrailSettings(s) }
@@ -100,11 +195,6 @@ struct DeviceAndSettingsTabView: View {
                         get: { appState.trailSettings.showHorizontalPace },
                         set: { v in var s = appState.trailSettings; s.showHorizontalPace = v; appState.updateTrailSettings(s) }
                     ))
-                    HStack {
-                        Text("GAP 模型版本").font(.caption)
-                        Spacer()
-                        Text(TrailRunEngine.gapModelVersion).font(.caption2).foregroundColor(PeakLinkTheme.textSecondary)
-                    }
                 }
 
                 Section("偏離路徑警告設定") {
@@ -124,6 +214,10 @@ struct DeviceAndSettingsTabView: View {
                     Toggle("震動提醒", isOn: Binding(
                         get: { appState.offRouteSettings.phoneVibrate },
                         set: { v in var s = appState.offRouteSettings; s.phoneVibrate = v; appState.updateOffRouteSettings(s) }
+                    ))
+                    Toggle("警報提示音", isOn: Binding(
+                        get: { appState.offRouteSettings.phoneSound },
+                        set: { v in var s = appState.offRouteSettings; s.phoneSound = v; appState.updateOffRouteSettings(s) }
                     ))
                 }
 
@@ -147,9 +241,9 @@ struct DeviceAndSettingsTabView: View {
                 }
 
                 Section("PeakLink iOS 資訊") {
-                    Text("版本：v0.6.0（越野跑完整核心移植 + AppIcon）")
-                        .font(.caption)
-                    Text("已完整支援：3D 距離／3D 配速、Minetti GAP（trail_conservative_v1）、滾動 GAP、自動暫停、氣壓計＋步頻融合、手動／自動單圈 EP・EPh、多段 trkseg GPX、BLE 心跳帶／溫度計／電量、診斷 CSV 匯出、10 秒跟隨回歸、LINE 報平安與離線佇列補送。")
+                    Text("版本：v1.0.0（終極完整版）")
+                        .font(.caption.bold())
+                    Text("包含：越野跑／登山雙模式、AppIcon、台灣魯地圖快取＆區域預載、.mbtiles 離線圖資引擎、2D/3D 山岳視角、互動式 GPX 路線規劃器（BRouter 自動吸附＋手繪直線＋草稿恢復）、EP/坡度分析、偏離警告（聲音＋震動）、多段 trkseg GPX 匯出至 Garmin Connect、BLE 心跳帶／溫度計／電量、診斷 CSV、LINE 定時＆離線佇列報平安，以及 Garmin Connect IQ 封包橋接層（peaklink-ciq://）。")
                         .font(.caption2)
                         .foregroundColor(PeakLinkTheme.textSecondary)
                 }
@@ -158,6 +252,12 @@ struct DeviceAndSettingsTabView: View {
             .background(PeakLinkTheme.bgPrimary)
             .navigationTitle("設備與設定")
             .onAppear { diagSizeLabel = appState.diagLogger.fileSizeLabel() }
+            .fileImporter(isPresented: $showMbtilesImporter, allowedContentTypes: [UTType.data]) { result in
+                if case .success(let url) = result {
+                    let ok = appState.offlineMapManager.importMbtiles(from: url)
+                    appState.toastMessage = ok ? "已匯入離線圖資：\(url.lastPathComponent)" : "匯入 .mbtiles 失敗"
+                }
+            }
         }
     }
 }

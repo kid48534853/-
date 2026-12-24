@@ -36,6 +36,10 @@ struct SavedRoutesTabView: View {
                                 .buttonStyle(.borderedProminent)
                                 .tint(PeakLinkTheme.accentGreen)
                                 .font(.caption)
+                                ShareLink(item: appState.exportGpxTempUrl(route: route)) {
+                                    Image(systemName: "square.and.arrow.up")
+                                }
+                                .tint(PeakLinkTheme.accentPurple)
                                 Spacer()
                                 Button(role: .destructive) {
                                     appState.deleteRoute(route)
