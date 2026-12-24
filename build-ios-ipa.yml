@@ -1,0 +1,57 @@
+name: Build PeakLink iOS IPA (Unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-ios-ipa.yml'
+
+jobs:
+  build-ipa:
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode Project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Build Unsigned Release (.app)
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project PeakLink.xcodeproj \
+            -scheme PeakLink \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Payload as Unsigned IPA
+        working-directory: ios-app
+        run: |
+          rm -rf Payload PeakLink-iOS-unsigned.ipa
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/PeakLink.app Payload/
+          zip -r -9 PeakLink-iOS-unsigned.ipa Payload
+          ls -lh PeakLink-iOS-unsigned.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PeakLink-iOS-unsigned-ipa
+          path: ios-app/PeakLink-iOS-unsigned.ipa
+          retention-days: 30
