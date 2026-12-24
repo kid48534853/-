@@ -124,10 +124,10 @@ final class GarminWatchBridge: NSObject, ObservableObject, IQUIOverrideDelegate,
         ConnectIQ.sharedInstance()?.register(forDeviceEvents: device, delegate: self)
 
         if let tUuid = UUID(uuidString: Self.trailAppUuid) {
-            trailApp = IQApp(uuid: tUuid, storeUuid: nil, device: device)
+            trailApp = IQApp(uuid: tUuid, store: nil, device: device)
         }
         if let hUuid = UUID(uuidString: Self.hikingAppUuid) {
-            hikingApp = IQApp(uuid: hUuid, storeUuid: nil, device: device)
+            hikingApp = IQApp(uuid: hUuid, store: nil, device: device)
         }
         registerAppListeners()
 
