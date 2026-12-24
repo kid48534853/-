@@ -1,0 +1,49 @@
+name: PeakLink
+options:
+  bundleIdPrefix: com.peaklink
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.peaklink.offlinemap
+    MARKETING_VERSION: "0.5.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1"
+    DEVELOPMENT_LANGUAGE: zh-Hant
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+
+targets:
+  PeakLink:
+    type: application
+    platform: iOS
+    sources:
+      - path: PeakLink
+    info:
+      path: PeakLink/Info.plist
+      properties:
+        CFBundleDisplayName: PeakLink 登山
+        CFBundleShortVersionString: "0.5.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSLocationWhenInUseUsageDescription: "用於顯示目前位置、記錄登山／越野跑軌跡與判定偏離路線。"
+        NSLocationAlwaysAndWhenInUseUsageDescription: "用於鎖屏或背景狀態持續記錄軌跡與定時報平安。"
+        NSBluetoothAlwaysUsageDescription: "用於掃描並連線 Garmin fēnix 手錶與外接藍牙感測器。"
+        UIBackgroundModes:
+          - location
+          - bluetooth-central
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        ENABLE_BITCODE: "NO"
