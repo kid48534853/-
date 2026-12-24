@@ -87,6 +87,12 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         bleManager.onEvent = { [weak self] evt in
             self?.diagLogger.logEvent(evt)
         }
+        watchBridge.onEvent = { [weak self] evt in
+            self?.diagLogger.logEvent(evt)
+        }
+        watchBridge.onTelemetryReceived = { [weak self] pkt in
+            self?.applyWatchPacketIfActive(pkt)
+        }
         bleManager.$lowBatteryAlert
             .compactMap { $0 }
             .sink { [weak self] alert in
@@ -158,21 +164,80 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func handleIncomingUrl(_ url: URL) {
-        if let pkt = watchBridge.handleIncomingUrl(url) {
-            applyWatchPacketIfActive(pkt)
-        }
+        watchBridge.handleOpenUrl(url)
     }
 
     private func applyWatchPacketIfActive(_ pkt: WatchPacketPayload) {
-        if let lat = pkt.lat, let lon = pkt.lon {
-            currentLocation = GeoPoint(lat: lat, lon: lon, ele: pkt.alt)
-            currentAccuracyM = pkt.gps_accuracy
+        if let lat = pkt.lat, let lon = pkt.lon, (lat != 0 || lon != 0) {
+            let gp = GeoPoint(lat: lat, lon: lon, ele: pkt.alt)
+            currentLocation = gp
+            currentAccuracyM = pkt.gps_accuracy ?? 5.0
+            if activityState == .recording {
+                if liveTrackSegments.isEmpty { liveTrackSegments = [[]] }
+                if let last = liveTrack.last {
+                    if last.distanceMeters(to: gp) >= 4.0 {
+                        liveTrackSegments[liveTrackSegments.count - 1].append(gp)
+                        liveTrack.append(gp)
+                    }
+                } else {
+                    liveTrackSegments[liveTrackSegments.count - 1].append(gp)
+                    liveTrack.append(gp)
+                }
+            }
+            if activeRoute != nil {
+                let eval = offRouteDetector.evaluate(curPos: gp, accuracyMeters: currentAccuracyM, activityState: activityState)
+                offRouteEval = eval
+                if eval.status == .confirmed || eval.status == .returning {
+                    showOffRouteBanner = true
+                    if eval.shouldAlertNow {
+                        if offRouteSettings.phoneVibrate { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+                        if offRouteSettings.phoneSound { AudioServicesPlaySystemSound(1005) }
+                    }
+                } else if eval.status == .rejoined && eval.shouldNotifyRejoined {
+                    showOffRouteBanner = false
+                    toastMessage = "✓ 已回到規劃路徑"
+                } else if eval.status == .onRoute || eval.status == .disabled {
+                    showOffRouteBanner = false
+                }
+            }
         }
-        if let alt = pkt.alt, pkt.altitude_source == "barometer" {
-            baroAltitudeM = alt
+        // 以手錶回傳的 3D 權威數據直接更新顯示（不重複用手機公式覆蓋）
+        if let d3 = pkt.distance_3d { trailSnapshot.distance3dM = d3; distance3dKm = d3 / 1000.0 }
+        if let d2 = pkt.distance_2d { trailSnapshot.distance2dM = d2 }
+        if let asc = pkt.ascent { trailSnapshot.ascentM = asc; ascentM = asc }
+        if let dsc = pkt.descent { trailSnapshot.descentM = dsc; descentM = dsc }
+        if let alt = pkt.alt {
+            trailSnapshot.altitudeM = alt
+            if pkt.altitude_source == "barometer" { baroAltitudeM = alt }
         }
-        if let cad = pkt.cadence {
-            liveCadenceSpm = cad
+        if let s3 = pkt.speed_3d { trailSnapshot.speed3dMps = s3 }
+        if let p3 = pkt.pace_3d_current_sec_per_km { trailSnapshot.pace3dCurrentSecPerKm = p3 }
+        if let pa3 = pkt.pace_3d_average_sec_per_km { trailSnapshot.pace3dAverageSecPerKm = pa3 }
+        if let g = pkt.gap_current_sec_per_km { trailSnapshot.gapCurrentSecPerKm = g }
+        if let gr = pkt.gap_rolling_sec_per_km { trailSnapshot.gapRollingSecPerKm = gr }
+        if let ga = pkt.gap_average_sec_per_km { trailSnapshot.gapAverageSecPerKm = ga }
+        if let grd = pkt.grade_percent { trailSnapshot.gradePercent = grd }
+        if let ep = pkt.total_EP { trailSnapshot.totalEp = ep }
+        if let eph = pkt.total_Eph { trailSnapshot.totalEph = eph }
+        if let et = pkt.elapsed_time { trailSnapshot.elapsedTimeSec = et }
+        if let mt = pkt.moving_time { trailSnapshot.movingTimeSec = mt }
+        if let pt = pkt.paused_time { trailSnapshot.pausedTimeSec = pt }
+        if let ln = pkt.lap_number { trailSnapshot.currentLapNumber = ln }
+        if let lep = pkt.lap_EP { trailSnapshot.currentLapEp = lep }
+        if let leph = pkt.lap_Eph { trailSnapshot.currentLapEph = leph }
+        if let cad = pkt.cadence { liveCadenceSpm = cad }
+        if let hr = pkt.heart_rate, bleManager.liveHeartRateBpm == nil {
+            bleManager.liveHeartRateBpm = hr
+            bleManager.hrSourceLabel = "Garmin 手錶"
+        }
+        if let tmp = pkt.temperature, bleManager.liveTemperatureC == nil {
+            bleManager.liveTemperatureC = tmp
+            bleManager.tempSourceLabel = "Garmin 手錶"
+        }
+        if let st = pkt.state {
+            if st == "recording" { activityState = .recording }
+            else if st == "auto_paused" { activityState = .autoPaused }
+            else if st == "manual_paused" { activityState = .paused }
         }
         diagLogger.logEvent("watch_pkt:\(pkt.seq)")
     }
@@ -389,6 +454,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         if activityState == .recording || activityState == .autoPaused {
             activityState = .paused
             trailEngine.clearRollingWindowsOnPause()
+            watchBridge.sendControlCommand(action: "pause")
             persistCurrentSession()
             diagLogger.logEvent("manual_pause")
             toastMessage = "已手動暫停"
@@ -396,6 +462,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             activityState = .recording
             liveTrackSegments.append([])
             trailEngine.onResume(nowSec: nowSec, currentPoint: currentLocation, altM: altVal)
+            watchBridge.sendControlCommand(action: "resume")
             persistCurrentSession()
             diagLogger.logEvent("manual_resume")
             toastMessage = "繼續記錄（新軌跡段）"
@@ -594,6 +661,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             UserDefaults.standard.set(data, forKey: offRouteSettingsKey)
         }
         if !s.enabled { showOffRouteBanner = false }
+        watchBridge.sendOffRouteConfig(enabled: s.enabled, thresholdM: s.thresholdMeters)
     }
 
     private func loadOffRouteSettings() {

@@ -21,6 +21,13 @@ struct DeviceAndSettingsTabView: View {
                     .pickerStyle(.segmented)
 
                     HStack {
+                        Text("已配對裝置").font(.caption)
+                        Spacer()
+                        Text(appState.watchBridge.pairedDeviceName)
+                            .font(.caption2.bold())
+                            .foregroundColor(appState.watchBridge.isWatchConnected ? PeakLinkTheme.accentGreen : PeakLinkTheme.textSecondary)
+                    }
+                    HStack {
                         Text("GPS 來源").font(.caption)
                         Spacer()
                         Text(appState.watchBridge.statusText)
@@ -30,6 +37,19 @@ struct DeviceAndSettingsTabView: View {
                     Text(appState.watchBridge.lastPacketAgeLabel())
                         .font(.caption2)
                         .foregroundColor(PeakLinkTheme.textSecondary)
+                    HStack(spacing: 10) {
+                        Button("配對／選擇 Garmin 手錶") {
+                            appState.watchBridge.showDeviceSelection()
+                        }
+                        .font(.caption.bold())
+                        .foregroundColor(PeakLinkTheme.accentGreen)
+                        Spacer()
+                        Button("重新連線") {
+                            appState.watchBridge.reconnectSavedDevice()
+                        }
+                        .font(.caption)
+                        .foregroundColor(PeakLinkTheme.accentBlue)
+                    }
                 }
 
                 Section("離線地圖與魯地圖管理") {

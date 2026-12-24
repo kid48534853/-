@@ -17,6 +17,11 @@ settings:
     CODE_SIGNING_ALLOWED: "NO"
     CODE_SIGNING_REQUIRED: "NO"
 
+packages:
+  ConnectIQ:
+    url: https://github.com/garmin/connectiq-companion-app-sdk-ios
+    from: "1.8.0"
+
 targets:
   PeakLink:
     type: application
@@ -25,6 +30,7 @@ targets:
       - path: PeakLink
     dependencies:
       - sdk: libsqlite3.tbd
+      - package: ConnectIQ
     info:
       path: PeakLink/Info.plist
       properties:
@@ -40,6 +46,8 @@ targets:
           - CFBundleURLName: com.peaklink.offlinemap.ciq
             CFBundleURLSchemes:
               - peaklink-ciq
+        LSApplicationQueriesSchemes:
+          - gcm-ciq
         NSLocationWhenInUseUsageDescription: "用於顯示目前位置、記錄登山／越野跑軌跡與判定偏離路線。"
         NSLocationAlwaysAndWhenInUseUsageDescription: "用於鎖屏或背景狀態持續記錄軌跡與定時報平安。"
         NSBluetoothAlwaysUsageDescription: "用於掃描並連線 Garmin fēnix 手錶與外接藍牙感測器。"
