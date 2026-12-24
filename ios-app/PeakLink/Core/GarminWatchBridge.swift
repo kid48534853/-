@@ -86,7 +86,7 @@ final class GarminWatchBridge: NSObject, ObservableObject, IQUIOverrideDelegate,
 
     func showDeviceSelection() {
         onEvent?("ciq_show_device_selection")
-        ConnectIQ.sharedInstance()?.showConnectIQDeviceSelection()
+        ConnectIQ.sharedInstance()?.showDeviceSelection()
     }
 
     func reconnectSavedDevice() {
