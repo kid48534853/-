@@ -24,17 +24,21 @@ struct ContentView: View {
                     .tabItem { Label("地圖", systemImage: "map.fill") }
                     .tag(0)
 
+                TrailDashboardView()
+                    .tabItem { Label("越野跑", systemImage: "figure.run") }
+                    .tag(1)
+
                 SavedRoutesTabView(selectedTab: $selectedTab)
                     .tabItem { Label("已儲存", systemImage: "bookmark.fill") }
-                    .tag(1)
+                    .tag(2)
 
                 SafetyReportSheet(isEmbeddedTab: true)
                     .tabItem { Label("報平安", systemImage: "antenna.radiowaves.left.and.right") }
-                    .tag(2)
+                    .tag(3)
 
                 DeviceAndSettingsTabView()
                     .tabItem { Label("設備", systemImage: "applewatch") }
-                    .tag(3)
+                    .tag(4)
             }
             .tint(PeakLinkTheme.accentOrange)
 

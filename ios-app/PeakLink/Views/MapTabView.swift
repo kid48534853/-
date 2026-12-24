@@ -11,10 +11,11 @@ struct MapTabView: View {
             PeakLinkMapViewRepresentable(
                 userLocation: appState.currentLocation,
                 activeRoute: appState.activeRoute,
-                liveTrack: appState.liveTrack,
+                liveTrackSegments: appState.liveTrackSegments,
                 nearestPoint: appState.showOffRouteBanner ? appState.offRouteEval.nearestPoint : nil,
                 followMode: $appState.followMode,
-                isSatellite: appState.isSatelliteMap
+                isSatellite: appState.isSatelliteMap,
+                onManualDrag: { appState.onMapManualDrag() }
             )
             .ignoresSafeArea(edges: .top)
 
@@ -138,13 +139,33 @@ struct MapTabView: View {
                         }
 
                         Button {
-                            appState.followMode = true
+                            appState.recenterFollowMode()
                         } label: {
-                            Image(systemName: appState.followMode ? "location.fill" : "location")
-                                .foregroundColor(appState.followMode ? PeakLinkTheme.accentOrange : PeakLinkTheme.textPrimary)
-                                .padding(10)
-                                .background(PeakLinkTheme.bgSurface.opacity(0.92))
-                                .clipShape(Circle())
+                            HStack(spacing: 4) {
+                                Image(systemName: appState.followMode ? "location.fill" : "location")
+                                if !appState.followMode && appState.followReturnCountdownSec > 0 {
+                                    Text("\(appState.followReturnCountdownSec)s")
+                                        .font(.caption2.bold().monospacedDigit())
+                                }
+                            }
+                            .foregroundColor(appState.followMode ? PeakLinkTheme.accentOrange : PeakLinkTheme.textPrimary)
+                            .padding(10)
+                            .background(PeakLinkTheme.bgSurface.opacity(0.92))
+                            .clipShape(Capsule())
+                        }
+
+                        if appState.activityState == .recording || appState.activityState.isPausedState {
+                            Button {
+                                appState.triggerManualLap()
+                            } label: {
+                                Text("計圈")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(PeakLinkTheme.textPrimary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(PeakLinkTheme.bgElevated.opacity(0.94))
+                                    .clipShape(Capsule())
+                            }
                         }
 
                         Button {
@@ -164,16 +185,18 @@ struct MapTabView: View {
                 HStack {
                     metricItem(title: "3D距離", value: String(format: "%.2f km", appState.distance3dKm))
                     Spacer()
-                    metricItem(title: "總爬升", value: String(format: "+%.0fm", appState.ascentM), color: PeakLinkTheme.accentGreen)
+                    metricItem(title: "3D配速", value: TrailRunEngine.formatPace(appState.trailSnapshot.pace3dCurrentSecPerKm), color: PeakLinkTheme.accentGreen)
                     Spacer()
-                    metricItem(title: "海拔", value: appState.currentLocation?.ele.map { String(format: "%.0fm", $0) } ?? "--")
+                    metricItem(title: "GAP", value: TrailRunEngine.formatPace(appState.trailSnapshot.gapCurrentSecPerKm), color: PeakLinkTheme.accentPurple)
                     Spacer()
-                    if appState.activityState == .recording || appState.activityState == .paused {
+                    metricItem(title: "爬升", value: String(format: "+%.0fm", appState.ascentM), color: PeakLinkTheme.accentBlue)
+                    Spacer()
+                    if appState.activityState == .recording || appState.activityState.isPausedState {
                         Button("存檔") {
                             appState.stopAndSaveTrack()
                         }
                         .font(.caption.bold())
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(PeakLinkTheme.accentOrange)
                         .foregroundColor(PeakLinkTheme.bgPrimary)
@@ -212,10 +235,11 @@ struct MapTabView: View {
 struct PeakLinkMapViewRepresentable: UIViewRepresentable {
     var userLocation: GeoPoint?
     var activeRoute: GpxRoute?
-    var liveTrack: [GeoPoint]
+    var liveTrackSegments: [[GeoPoint]]
     var nearestPoint: GeoPoint?
     @Binding var followMode: Bool
     var isSatellite: Bool
+    var onManualDrag: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -244,8 +268,8 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             poly.tag = "route"
             map.addOverlay(poly)
         }
-        if liveTrack.count >= 2 {
-            let coords = liveTrack.map { $0.coordinate }
+        for seg in liveTrackSegments where seg.count >= 2 {
+            let coords = seg.map { $0.coordinate }
             let poly = TaggedPolyline(coordinates: coords, count: coords.count)
             poly.tag = "track"
             map.addOverlay(poly)
@@ -277,7 +301,7 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
             if let gestures = mapView.subviews.first?.gestureRecognizers,
                gestures.contains(where: { $0.state == .began || $0.state == .changed }) {
-                DispatchQueue.main.async { self.parent.followMode = false }
+                DispatchQueue.main.async { self.parent.onManualDrag() }
             }
         }
 

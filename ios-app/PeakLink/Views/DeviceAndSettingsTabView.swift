@@ -2,33 +2,108 @@ import SwiftUI
 
 struct DeviceAndSettingsTabView: View {
     @EnvironmentObject var appState: AppState
+    @State private var diagSizeLabel: String = ""
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Garmin 手錶與藍牙感測器掃描") {
-                    Text(appState.bleStatusText)
+                Section("BLE 外接感測器（心跳帶／溫度計／電量）") {
+                    Text(appState.bleManager.statusText)
                         .font(.caption)
                         .foregroundColor(PeakLinkTheme.textSecondary)
-                    Button(appState.isScanningBle ? "停止掃描" : "開始掃描藍牙裝置") {
-                        appState.toggleBleScan()
-                    }
-                    .foregroundColor(appState.isScanningBle ? PeakLinkTheme.accentRed : PeakLinkTheme.accentGreen)
 
-                    ForEach(appState.bleDevices) { dev in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(dev.name)
-                                    .foregroundColor(dev.isGarminLikely ? PeakLinkTheme.accentGreen : PeakLinkTheme.textPrimary)
-                                Text(dev.isGarminLikely ? "疑似 Garmin 裝置" : "一般 BLE 裝置")
-                                    .font(.caption2)
-                                    .foregroundColor(PeakLinkTheme.textSecondary)
+                    HStack {
+                        Text("心率來源：\(appState.bleManager.hrSourceLabel)")
+                            .font(.caption2)
+                        Spacer()
+                        Text(appState.bleManager.liveHeartRateBpm.map { "\($0) bpm" } ?? "--")
+                            .font(.caption.bold())
+                            .foregroundColor(PeakLinkTheme.accentRed)
+                    }
+                    HStack {
+                        Text("溫度來源：\(appState.bleManager.tempSourceLabel)")
+                            .font(.caption2)
+                        Spacer()
+                        Text(appState.bleManager.liveTemperatureC.map { String(format: "%.1f°C", $0) } ?? "--")
+                            .font(.caption.bold())
+                            .foregroundColor(PeakLinkTheme.accentOrange)
+                    }
+
+                    Button(appState.bleManager.isScanning ? "停止掃描" : "掃描藍牙感測器（20秒逾時）") {
+                        appState.bleManager.toggleScan()
+                    }
+                    .foregroundColor(appState.bleManager.isScanning ? PeakLinkTheme.accentRed : PeakLinkTheme.accentGreen)
+
+                    ForEach(appState.bleManager.devices) { dev in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(dev.name)
+                                        .font(.subheadline.bold())
+                                        .foregroundColor(dev.isGarminLikely ? PeakLinkTheme.accentGreen : PeakLinkTheme.textPrimary)
+                                    Text("\(dev.connectionState.label) · \(dev.rssi) dBm")
+                                        .font(.caption2)
+                                        .foregroundColor(PeakLinkTheme.textSecondary)
+                                }
+                                Spacer()
+                                if let bat = dev.batteryPercent {
+                                    Text("🔋 \(bat)%")
+                                        .font(.caption.bold())
+                                        .foregroundColor(bat < 10 ? PeakLinkTheme.accentRed : (bat < 20 ? PeakLinkTheme.accentOrange : PeakLinkTheme.accentGreen))
+                                } else {
+                                    Text("電量未知")
+                                        .font(.caption2)
+                                        .foregroundColor(PeakLinkTheme.textSecondary)
+                                }
                             }
-                            Spacer()
-                            Text("\(dev.rssi) dBm")
-                                .font(.caption2)
-                                .foregroundColor(PeakLinkTheme.textSecondary)
+                            HStack(spacing: 10) {
+                                if dev.connectionState == .connected || dev.connectionState == .dataStale {
+                                    Button("中斷") { appState.bleManager.disconnect(deviceId: dev.id) }
+                                        .font(.caption2)
+                                        .foregroundColor(PeakLinkTheme.accentOrange)
+                                } else {
+                                    Button("連線") { appState.bleManager.connect(deviceId: dev.id) }
+                                        .font(.caption2)
+                                        .foregroundColor(PeakLinkTheme.accentGreen)
+                                }
+                                Button("忘記裝置") { appState.bleManager.forget(deviceId: dev.id) }
+                                    .font(.caption2)
+                                    .foregroundColor(PeakLinkTheme.accentRed)
+                            }
                         }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                Section("越野跑設定") {
+                    Toggle("自動暫停（防陡上慢速誤停）", isOn: Binding(
+                        get: { appState.trailSettings.autoPauseEnabled },
+                        set: { v in var s = appState.trailSettings; s.autoPauseEnabled = v; appState.updateTrailSettings(s) }
+                    ))
+                    Picker("滾動 GAP 視窗", selection: Binding(
+                        get: { appState.trailSettings.rollingGapWindowSec },
+                        set: { v in var s = appState.trailSettings; s.rollingGapWindowSec = v; appState.updateTrailSettings(s) }
+                    )) {
+                        Text("30 秒").tag(30)
+                        Text("60 秒").tag(60)
+                        Text("120 秒").tag(120)
+                    }
+                    Picker("自動單圈（3D 距離）", selection: Binding(
+                        get: { appState.trailSettings.autoLapMeters },
+                        set: { v in var s = appState.trailSettings; s.autoLapMeters = v; appState.updateTrailSettings(s) }
+                    )) {
+                        Text("關閉").tag(0)
+                        Text("500 公尺").tag(500)
+                        Text("1 公里").tag(1000)
+                    }
+                    Toggle("顯示水平配速（診斷對照）", isOn: Binding(
+                        get: { appState.trailSettings.showHorizontalPace },
+                        set: { v in var s = appState.trailSettings; s.showHorizontalPace = v; appState.updateTrailSettings(s) }
+                    ))
+                    HStack {
+                        Text("GAP 模型版本").font(.caption)
+                        Spacer()
+                        Text(TrailRunEngine.gapModelVersion).font(.caption2).foregroundColor(PeakLinkTheme.textSecondary)
                     }
                 }
 
@@ -52,10 +127,29 @@ struct DeviceAndSettingsTabView: View {
                     ))
                 }
 
-                Section("PeakLink iOS MVP 說明") {
-                    Text("版本：v0.5.0 (iOS SwiftUI MVP)")
+                Section("診斷記錄 (CSV)") {
+                    HStack {
+                        Text("檔案大小：\(diagSizeLabel)")
+                            .font(.caption)
+                            .foregroundColor(PeakLinkTheme.textSecondary)
+                        Spacer()
+                        Button("更新") { diagSizeLabel = appState.diagLogger.fileSizeLabel() }
+                            .font(.caption2)
+                    }
+                    ShareLink(item: appState.diagLogger.fileUrl) {
+                        Label("匯出／分享診斷 CSV", systemImage: "square.and.arrow.up")
+                            .foregroundColor(PeakLinkTheme.accentBlue)
+                    }
+                    Button("清除診斷記錄", role: .destructive) {
+                        appState.diagLogger.clear()
+                        diagSizeLabel = appState.diagLogger.fileSizeLabel()
+                    }
+                }
+
+                Section("PeakLink iOS 資訊") {
+                    Text("版本：v0.6.0（越野跑完整核心移植 + AppIcon）")
                         .font(.caption)
-                    Text("此版本已完整包含：即時 GPS 軌跡錄製與重啟恢復、GPX 匯入與 EP/坡度海拔圖預覽分析、垂直距離偏離警告、BLE 藍牙掃描，以及與 Android 版共用的 LINE 報平安中繼與離線佇列補送。\n\n後續階段可再掛載：Garmin Connect IQ Mobile SDK iOS (.xcframework) 接收手錶即時封包，以及 MapLibre 離線魯地圖向量圖資。")
+                    Text("已完整支援：3D 距離／3D 配速、Minetti GAP（trail_conservative_v1）、滾動 GAP、自動暫停、氣壓計＋步頻融合、手動／自動單圈 EP・EPh、多段 trkseg GPX、BLE 心跳帶／溫度計／電量、診斷 CSV 匯出、10 秒跟隨回歸、LINE 報平安與離線佇列補送。")
                         .font(.caption2)
                         .foregroundColor(PeakLinkTheme.textSecondary)
                 }
@@ -63,6 +157,7 @@ struct DeviceAndSettingsTabView: View {
             .scrollContentBackground(.hidden)
             .background(PeakLinkTheme.bgPrimary)
             .navigationTitle("設備與設定")
+            .onAppear { diagSizeLabel = appState.diagLogger.fileSizeLabel() }
         }
     }
 }

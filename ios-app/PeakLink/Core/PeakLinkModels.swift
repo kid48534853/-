@@ -40,11 +40,18 @@ struct GpxRoute: Codable, Identifiable, Equatable {
     var descentM: Double
     var isRecorded: Bool
     var createdAtMs: Int64
+    var trackSegments: [[GeoPoint]]? = nil
+    var laps: [LapRecord]? = nil
+    var activityType: String? = nil
+    var totalEp: Double? = nil
+    var totalEph: Double? = nil
+    var gapModel: String? = nil
 }
 
 enum ActivityState: String, Codable {
     case notStarted = "not_started"
     case recording = "recording"
+    case autoPaused = "auto_paused"
     case paused = "manual_paused"
     case finished = "finished"
 
@@ -52,10 +59,143 @@ enum ActivityState: String, Codable {
         switch self {
         case .notStarted: return "待命"
         case .recording: return "記錄中"
-        case .paused: return "已暫停"
+        case .autoPaused: return "自動暫停"
+        case .paused: return "手動暫停"
         case .finished: return "已結束"
         }
     }
+
+    var isPausedState: Bool {
+        self == .autoPaused || self == .paused
+    }
+}
+
+struct TrailRunSettings: Codable, Equatable {
+    var autoPauseEnabled: Bool = true
+    var paceWindowSec: Int = 15
+    var rollingGapWindowSec: Int = 60
+    var autoLapMeters: Int = 1000 // 0=關閉, 500, 1000
+    var showHorizontalPace: Bool = false
+    var gapModel: String = "trail_conservative_v1"
+}
+
+struct LapRecord: Codable, Identifiable, Equatable {
+    var id: Int { lapNumber }
+    let lapNumber: Int
+    let elapsedTimeSec: Int
+    let movingTimeSec: Int
+    let distance2dM: Double
+    let distance3dM: Double
+    let equivalentFlatDistanceM: Double
+    let ascentM: Double
+    let descentM: Double
+    let pace3dAvgSecPerKm: Double?
+    let pace2dAvgSecPerKm: Double?
+    let gapAvgSecPerKm: Double?
+    let ep: Double
+    let eph: Double?
+    let avgHr: Int?
+    let avgCadence: Int?
+}
+
+struct TrailRunSnapshot: Equatable {
+    var elapsedTimeSec: Int = 0
+    var movingTimeSec: Int = 0
+    var pausedTimeSec: Int = 0
+    var distance2dM: Double = 0
+    var distance3dM: Double = 0
+    var equivalentFlatDistanceM: Double = 0
+    var ascentM: Double = 0
+    var descentM: Double = 0
+    var speed2dMps: Double = 0
+    var verticalSpeedMps: Double = 0
+    var speed3dMps: Double = 0
+    var pace3dCurrentSecPerKm: Double? = nil
+    var pace3dAverageSecPerKm: Double? = nil
+    var pace2dCurrentSecPerKm: Double? = nil
+    var pace2dAverageSecPerKm: Double? = nil
+    var gapCurrentSecPerKm: Double? = nil
+    var gapRollingSecPerKm: Double? = nil
+    var gapAverageSecPerKm: Double? = nil
+    var gradePercent: Double? = nil
+    var totalEp: Double = 0
+    var totalEph: Double? = nil
+    var currentLapNumber: Int = 1
+    var currentLapElapsedSec: Int = 0
+    var currentLapMovingSec: Int = 0
+    var currentLapDist2dM: Double = 0
+    var currentLapDist3dM: Double = 0
+    var currentLapEqFlatDistM: Double = 0
+    var currentLapAscentM: Double = 0
+    var currentLapDescentM: Double = 0
+    var currentLapPace3dAvgSecPerKm: Double? = nil
+    var currentLapPace2dAvgSecPerKm: Double? = nil
+    var currentLapGapAvgSecPerKm: Double? = nil
+    var currentLapEp: Double = 0
+    var currentLapEph: Double? = nil
+    var altitudeM: Double? = nil
+    var altitudeSource: String = "gps"
+    var paceInvalidReason: String = ""
+}
+
+struct PersistedTrailSession: Codable {
+    var sessionId: String
+    var activityState: ActivityState
+    var trackSegments: [[GeoPoint]]
+    var laps: [LapRecord]
+    var elapsedTimeSec: Int
+    var movingTimeSec: Int
+    var pausedTimeSec: Int
+    var distance2dM: Double
+    var distance3dM: Double
+    var equivalentFlatDistanceM: Double
+    var ascentM: Double
+    var descentM: Double
+    var currentLapNumber: Int
+    var currentLapElapsedSec: Int
+    var currentLapMovingSec: Int
+    var currentLapDist2dM: Double
+    var currentLapDist3dM: Double
+    var currentLapEqFlatDistM: Double
+    var currentLapAscentM: Double
+    var currentLapDescentM: Double
+    var savedAtMs: Int64
+}
+
+enum SensorConnectionState: String, Codable {
+    case notPaired = "not_paired"
+    case searching = "searching"
+    case connecting = "connecting"
+    case connected = "connected"
+    case dataStale = "data_stale"
+    case disconnected = "disconnected"
+    case error = "error"
+
+    var label: String {
+        switch self {
+        case .notPaired: return "未連線"
+        case .searching: return "搜尋中"
+        case .connecting: return "連線中"
+        case .connected: return "已連線"
+        case .dataStale: return "數據逾時"
+        case .disconnected: return "已斷線"
+        case .error: return "連線錯誤"
+        }
+    }
+}
+
+struct BleSensorDevice: Identifiable, Equatable {
+    let id: UUID
+    var name: String
+    var rssi: Int
+    var isGarminLikely: Bool
+    var connectionState: SensorConnectionState = .notPaired
+    var heartRateBpm: Int? = nil
+    var temperatureC: Double? = nil
+    var batteryPercent: Int? = nil
+    var batteryUpdatedAt: Date? = nil
+    var lastDataAt: Date? = nil
+    var lowBatteryWarnedLevel: Int = 100
 }
 
 struct PreviewProfilePoint: Identifiable {

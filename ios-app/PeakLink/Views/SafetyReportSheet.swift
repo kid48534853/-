@@ -173,6 +173,15 @@ struct LineConfigEditorSheet: View {
                     TextField("驗證密鑰 RELAY_SECRET", text: $secret)
                         .autocapitalization(.none)
                 }
+                Section("定時自動報平安（活動記錄中）") {
+                    Toggle("啟用定時自動回報", isOn: $appState.reportConfig.autoReportEnabled)
+                    Picker("回報間隔", selection: $appState.reportConfig.autoReportIntervalMin) {
+                        Text("15 分鐘").tag(15)
+                        Text("30 分鐘").tag(30)
+                        Text("60 分鐘").tag(60)
+                        Text("120 分鐘").tag(120)
+                    }
+                }
                 Section("已加入的 LINE 收件者") {
                     ForEach($appState.reportConfig.recipients) { $rec in
                         Toggle(isOn: $rec.enabled) {
