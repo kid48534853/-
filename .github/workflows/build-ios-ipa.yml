@@ -46,6 +46,7 @@ jobs:
           rm -rf Payload PeakLink-iOS-unsigned.ipa
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/PeakLink.app Payload/
+          chmod -R u+w Payload 
           zip -r -9 PeakLink-iOS-unsigned.ipa Payload
           ls -lh PeakLink-iOS-unsigned.ipa
 
