@@ -3,18 +3,20 @@ import MapKit
 import SQLite3
 
 enum MapLayerMode: String, CaseIterable, Identifiable, Codable {
+    case rudyVector = "rudy_vector"
+    case rudyMap = "rudy_map"
     case standard = "standard"
     case satellite = "satellite"
-    case rudyMap = "rudy_map"
     case mbtiles = "mbtiles"
 
     var id: String { rawValue }
 
     var shortLabel: String {
         switch self {
+        case .rudyVector: return "向量魯"
+        case .rudyMap: return "魯地圖"
         case .standard: return "標準"
         case .satellite: return "衛星"
-        case .rudyMap: return "魯地圖"
         case .mbtiles: return "離線圖"
         }
     }
@@ -34,27 +36,50 @@ struct InstalledMbtilesMap: Identifiable, Equatable {
     }
 }
 
-/// 台灣魯地圖 MOI_OSM 圖磚快取層（優先讀取本機快取，離線飛航模式也可瀏覽已快取或預載區域）
+/// 台灣魯地圖 MOI_OSM 圖磚快取層（記憶體 LRU + 磁碟快取 + 限流 URLSession，離線飛航模式也可瀏覽已快取區域）
 final class RudyTileOverlay: MKTileOverlay {
     private let cacheDir: URL
+    private let memCache = NSCache<NSString, NSData>()
+    private let tileSession: URLSession
+    var onTileStart: (() -> Void)?
+    var onTileEnd: ((Bool) -> Void)?
 
     init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         self.cacheDir = caches.appendingPathComponent("rudy_tiles", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        self.memCache.countLimit = 120
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 4
+        cfg.timeoutIntervalForRequest = 8.0
+        self.tileSession = URLSession(configuration: cfg)
         super.init(urlTemplate: "https://tile.happyman.idv.tw/map/moi_osm/{z}/{x}/{y}.png")
         self.canReplaceMapContent = true
         self.minimumZ = 6
         self.maximumZ = 18
     }
 
+    func clearMemoryCache() {
+        memCache.removeAllObjects()
+    }
+
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        onTileStart?()
+        let key = "\(path.z)/\(path.x)/\(path.y)" as NSString
+        if let mem = memCache.object(forKey: key) {
+            onTileEnd?(true)
+            result(mem as Data, nil)
+            return
+        }
+
         let localUrl = cacheDir
             .appendingPathComponent("\(path.z)", isDirectory: true)
             .appendingPathComponent("\(path.x)", isDirectory: true)
             .appendingPathComponent("\(path.y).png")
 
         if let cached = try? Data(contentsOf: localUrl), !cached.isEmpty {
+            memCache.setObject(cached as NSData, forKey: key)
+            onTileEnd?(true)
             result(cached, nil)
             return
         }
@@ -62,15 +87,18 @@ final class RudyTileOverlay: MKTileOverlay {
         let remoteUrl = url(forTilePath: path)
         var req = URLRequest(url: remoteUrl)
         req.timeoutInterval = 8.0
-        req.setValue("PeakLink-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("PeakLink-iOS/1.2", forHTTPHeaderField: "User-Agent")
 
-        URLSession.shared.dataTask(with: req) { data, resp, err in
+        tileSession.dataTask(with: req) { [weak self] data, resp, err in
             if let d = data, !d.isEmpty,
                let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                self?.memCache.setObject(d as NSData, forKey: key)
                 try? FileManager.default.createDirectory(at: localUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? d.write(to: localUrl, options: .atomic)
+                self?.onTileEnd?(false)
                 result(d, nil)
             } else {
+                self?.onTileEnd?(false)
                 result(nil, err)
             }
         }.resume()
@@ -81,6 +109,8 @@ final class RudyTileOverlay: MKTileOverlay {
 final class MbtilesTileOverlay: MKTileOverlay {
     private var db: OpaquePointer?
     private let dbLock = NSLock()
+    var onTileStart: (() -> Void)?
+    var onTileEnd: ((Bool) -> Void)?
 
     init?(fileUrl: URL) {
         var handle: OpaquePointer?
@@ -100,12 +130,15 @@ final class MbtilesTileOverlay: MKTileOverlay {
     }
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        onTileStart?()
         let tmsY = (1 << path.z) - 1 - path.y
         dbLock.lock()
         defer { dbLock.unlock() }
         if let d = queryTile(z: path.z, x: path.x, y: tmsY) ?? queryTile(z: path.z, x: path.x, y: path.y) {
+            onTileEnd?(true)
             result(d, nil)
         } else {
+            onTileEnd?(false)
             result(nil, NSError(domain: "MbtilesTileOverlay", code: 404))
         }
     }
@@ -136,6 +169,7 @@ final class OfflineMapManager: ObservableObject {
     @Published var cacheSizeLabel: String = "0 MB"
     @Published var isPreloading: Bool = false
     @Published var preloadProgressText: String = ""
+    var onDownloadEvent: ((String, String, Int64, Int64, String, String) -> Void)?
 
     private let mapsDir: URL
     private let rudyCacheDir: URL
@@ -167,12 +201,12 @@ final class OfflineMapManager: ObservableObject {
 
     func cycleLayerMode() {
         let modes: [MapLayerMode] = installedMaps.isEmpty
-            ? [.standard, .satellite, .rudyMap]
-            : [.standard, .satellite, .rudyMap, .mbtiles]
+            ? [.rudyVector, .rudyMap, .standard, .satellite]
+            : [.rudyVector, .rudyMap, .standard, .satellite, .mbtiles]
         if let idx = modes.firstIndex(of: layerMode) {
             setLayerMode(modes[(idx + 1) % modes.count])
         } else {
-            setLayerMode(.rudyMap)
+            setLayerMode(.rudyVector)
         }
     }
 
@@ -253,12 +287,14 @@ final class OfflineMapManager: ObservableObject {
         preloadTask = nil
         isPreloading = false
         preloadProgressText = "已取消預載"
+        onDownloadEvent?("cancelled", "rudy_tiles_preload", 0, 0, "", "user_cancelled")
     }
 
     func preloadRudyTiles(region: MKCoordinateRegion, minZoom: Int = 12, maxZoom: Int = 15) {
         preloadTask?.cancel()
         isPreloading = true
         preloadProgressText = "正在計算圖磚清單..."
+        onDownloadEvent?("start", "rudy_tiles_preload", 0, 0, "", "z\(minZoom)-z\(maxZoom)")
 
         let minLat = region.center.latitude - region.span.latitudeDelta / 2.0
         let maxLat = region.center.latitude + region.span.latitudeDelta / 2.0
@@ -304,16 +340,19 @@ final class OfflineMapManager: ObservableObject {
                 }
                 done += 1
                 if done % 10 == 0 || done == total {
+                    let doneCount = done
                     await MainActor.run {
-                        self.preloadProgressText = "預載進度：\(done) / \(total) 張"
+                        self.preloadProgressText = "預載進度：\(doneCount) / \(total) 張"
                     }
                 }
             }
 
+            let finalCount = done
+            self.onDownloadEvent?(Task.isCancelled ? "cancelled" : "completed", "rudy_tiles_preload", Int64(finalCount), Int64(total), "", "tile_cap=400")
             await MainActor.run {
                 self.isPreloading = false
                 if !Task.isCancelled {
-                    self.preloadProgressText = "完成預載 \(done) 張魯地圖圖磚"
+                    self.preloadProgressText = "完成預載 \(finalCount) 張魯地圖圖磚"
                 }
                 self.refreshCacheSize()
             }

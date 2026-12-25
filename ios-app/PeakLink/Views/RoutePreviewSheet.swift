@@ -37,6 +37,32 @@ struct RoutePreviewSheet: View {
                         .background(PeakLinkTheme.bgSurface)
                         .cornerRadius(14)
 
+                    if analysis.hasMissingElevation {
+                        HStack {
+                            Text("缺少 \(analysis.missingPointCount) 點海拔")
+                                .font(.caption2)
+                                .foregroundColor(PeakLinkTheme.accentOrange)
+                            Spacer()
+                            if appState.demEngine.hasTaiwanDem() {
+                                Button("以離線 SRTM1 DEM 補海拔") {
+                                    let res = appState.demEngine.enrichMissingElevations(route.points)
+                                    route.points = res.points
+                                    appState.toastMessage = "已用離線 DEM 補齊 \(res.filledCount) 點海拔"
+                                }
+                                .font(.caption2.bold())
+                                .foregroundColor(PeakLinkTheme.accentGreen)
+                            } else {
+                                Text("請先至設備頁下載台灣 DEM")
+                                    .font(.caption2)
+                                    .foregroundColor(PeakLinkTheme.textSecondary)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(PeakLinkTheme.bgSurface)
+                        .cornerRadius(10)
+                    }
+
                     // EPh 速度調整與反轉
                     HStack(spacing: 10) {
                         Button("EPh 目標：\(Int(ephTarget))") {

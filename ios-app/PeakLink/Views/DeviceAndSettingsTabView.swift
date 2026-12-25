@@ -5,6 +5,7 @@ struct DeviceAndSettingsTabView: View {
     @EnvironmentObject var appState: AppState
     @State private var diagSizeLabel: String = ""
     @State private var showMbtilesImporter = false
+    @State private var cancelTargetKind: OfflinePackageKind?
 
     var body: some View {
         NavigationStack {
@@ -52,6 +53,123 @@ struct DeviceAndSettingsTabView: View {
                     }
                 }
 
+                Section("台灣百岳風格與圖層（第 3 階段）") {
+                    Toggle("啟用台灣百岳風格", isOn: Binding(
+                        get: { appState.baiyueSettings.enabled },
+                        set: { v in var s = appState.baiyueSettings; s.enabled = v; appState.updateBaiyueSettings(s) }
+                    ))
+                    Toggle("顯示百岳山峰標籤（依縮放分級）", isOn: Binding(
+                        get: { appState.baiyueSettings.showPeaks },
+                        set: { v in var s = appState.baiyueSettings; s.showPeaks = v; appState.updateBaiyueSettings(s) }
+                    ))
+                    Toggle("顯示高山山屋／主要登山口", isOn: Binding(
+                        get: { appState.baiyueSettings.showHutsAndWater },
+                        set: { v in var s = appState.baiyueSettings; s.showHutsAndWater = v; appState.updateBaiyueSettings(s) }
+                    ))
+                    Toggle("深色護眼高對比標籤", isOn: Binding(
+                        get: { appState.baiyueSettings.darkContrastLabels },
+                        set: { v in var s = appState.baiyueSettings; s.darkContrastLabels = v; appState.updateBaiyueSettings(s) }
+                    ))
+                    Text("離線資料來源：\(TaiwanBaiyueData.sourceInfo)（\(TaiwanBaiyueData.version) / \(TaiwanBaiyueData.updatedDate)）")
+                        .font(.caption2)
+                        .foregroundColor(PeakLinkTheme.textSecondary)
+                }
+
+                Section("台灣完整離線資料包（第 1 階段・背景續傳）") {
+                    let hasPmtiles = appState.packageDownloader.isInstalled(.rudyPmtiles)
+                    let hasMap = appState.packageDownloader.isInstalled(.rudyMap10m)
+                    let hasStyle = appState.packageDownloader.isInstalled(.rudyStyle)
+                    let hasDem = appState.packageDownloader.isInstalled(.taiwanDem)
+                    let hasRoute = appState.offlineRouter.isAvailable || appState.packageDownloader.isInstalled(.taiwanRouting)
+                    Text("向量魯(PMTiles) \(hasPmtiles ? "✓" : "✗") ｜ 地圖10m \(hasMap ? "✓" : "✗") ｜ DEM \(hasDem ? "✓" : "✗") ｜ 離線路由 \(hasRoute ? "✓" : "✗")")
+                        .font(.caption2.bold())
+                        .foregroundColor(PeakLinkTheme.accentOrange)
+
+                    Text("可用空間：\(OfflinePackageDownloader.formatBytes(appState.packageDownloader.availableDiskBytes())) · DEM 圖磚：\(appState.demEngine.installedTaiwanTileCount())/7")
+                        .font(.caption2)
+                        .foregroundColor(PeakLinkTheme.textSecondary)
+
+                    Toggle("3D 山體陰影疊層（離線 DEM 即時算繪）", isOn: Binding(
+                        get: { appState.showHillshade3D },
+                        set: { appState.setShowHillshade3D($0) }
+                    ))
+
+                    ForEach(OfflinePackageKind.allCases) { kind in
+                        let st = appState.packageDownloader.state(for: kind)
+                        let pct = st.totalBytes > 0 ? min(1.0, Double(st.downloadedBytes) / Double(st.totalBytes)) : 0.0
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(kind.title)
+                                    .font(.caption.bold())
+                                    .foregroundColor(PeakLinkTheme.textPrimary)
+                                Spacer()
+                                Text(st.phase.label)
+                                    .font(.caption2.bold())
+                                    .foregroundColor(st.phase == .installed ? PeakLinkTheme.accentGreen : (st.phase == .failed ? PeakLinkTheme.accentRed : PeakLinkTheme.accentBlue))
+                            }
+                            Text(kind.subtitle)
+                                .font(.caption2)
+                                .foregroundColor(PeakLinkTheme.textSecondary)
+
+                            if st.phase == .downloading || st.phase == .paused || st.phase == .verifying {
+                                ProgressView(value: pct)
+                                    .tint(st.phase == .paused ? PeakLinkTheme.accentOrange : PeakLinkTheme.accentGreen)
+                                Text(String(
+                                    format: "%@ / %@ (%.0f%%) · %.2f MB/s · 剩餘 %@",
+                                    OfflinePackageDownloader.formatBytes(st.downloadedBytes),
+                                    OfflinePackageDownloader.formatBytes(st.totalBytes),
+                                    pct * 100.0,
+                                    st.speedBytesPerSec / 1048576.0,
+                                    OfflinePackageDownloader.formatEta(st.etaSec)
+                                ))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(PeakLinkTheme.textSecondary)
+                            }
+                            if !st.versionLabel.isEmpty {
+                                Text("版本標記：\(st.versionLabel)\(st.sha256Short.isEmpty ? "" : " · SHA256 \(st.sha256Short)")")
+                                    .font(.caption2)
+                                    .foregroundColor(PeakLinkTheme.textSecondary)
+                            }
+                            if !st.errorMessage.isEmpty {
+                                Text(st.errorMessage)
+                                    .font(.caption2)
+                                    .foregroundColor(PeakLinkTheme.accentRed)
+                            }
+
+                            HStack(spacing: 12) {
+                                if st.phase == .downloading {
+                                    Button("暫停") { appState.packageDownloader.pause(kind) }
+                                        .font(.caption2.bold())
+                                        .foregroundColor(PeakLinkTheme.accentOrange)
+                                    Button("取消") { cancelTargetKind = kind }
+                                        .font(.caption2)
+                                        .foregroundColor(PeakLinkTheme.accentRed)
+                                } else if st.phase == .paused || st.phase == .failed {
+                                    Button("繼續下載") { appState.packageDownloader.startOrResume(kind) }
+                                        .font(.caption2.bold())
+                                        .foregroundColor(PeakLinkTheme.accentGreen)
+                                    Button("取消") { cancelTargetKind = kind }
+                                        .font(.caption2)
+                                        .foregroundColor(PeakLinkTheme.accentRed)
+                                } else if st.phase == .installed {
+                                    Button("重新下載") { appState.packageDownloader.redownload(kind) }
+                                        .font(.caption2)
+                                        .foregroundColor(PeakLinkTheme.accentBlue)
+                                } else {
+                                    Button("下載") { appState.packageDownloader.startOrResume(kind) }
+                                        .font(.caption2.bold())
+                                        .foregroundColor(PeakLinkTheme.accentGreen)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    Text("提示：只要下載最上方「★ 台灣魯地圖向量版 (.pmtiles)」，即可同時啟用 MapLibre Metal GPU 100% 離線向量魯地圖＋飛航模式離線自動吸附山徑路由！")
+                        .font(.caption2)
+                        .foregroundColor(PeakLinkTheme.accentGreen)
+                }
+
                 Section("離線地圖與魯地圖管理") {
                     Picker("目前地圖圖層", selection: Binding(
                         get: { appState.offlineMapManager.layerMode },
@@ -85,7 +203,7 @@ struct DeviceAndSettingsTabView: View {
                         }
                     } else {
                         Button("預載目前地圖視野的魯地圖（Z12–Z15）") {
-                            appState.offlineMapManager.preloadRudyTiles(region: appState.currentMapRegion)
+                            appState.offlineMapManager.preloadRudyTiles(region: appState.latestMapRegion)
                         }
                         .font(.caption)
                         .foregroundColor(PeakLinkTheme.accentGreen)
@@ -260,8 +378,35 @@ struct DeviceAndSettingsTabView: View {
                     }
                 }
 
+                Section("地圖與下載診斷 (第 0 階段)") {
+                    HStack {
+                        Text(String(format: "FPS 平均 %.0f / 最低 %.0f", appState.mapDiag.currentFpsAvg, appState.mapDiag.currentFpsMin))
+                            .font(.caption)
+                        Spacer()
+                        Text(String(format: "阻塞 %.0f ms", appState.mapDiag.maxMainThreadHitchMs))
+                            .font(.caption2.bold())
+                            .foregroundColor(appState.mapDiag.maxMainThreadHitchMs > 100 ? PeakLinkTheme.accentRed : PeakLinkTheme.accentGreen)
+                    }
+                    HStack {
+                        Text("圖磚請求 \(appState.mapDiag.tileRequestsCount) · 佇列 \(appState.mapDiag.tileInFlightCount)")
+                            .font(.caption2)
+                            .foregroundColor(PeakLinkTheme.textSecondary)
+                        Spacer()
+                        Text("命中率 \(appState.mapDiag.cacheHitRateLabel)")
+                            .font(.caption2.bold())
+                            .foregroundColor(PeakLinkTheme.accentBlue)
+                    }
+                    ShareLink(item: appState.mapDiag.fileUrl) {
+                        Label("匯出地圖／下載診斷 CSV", systemImage: "square.and.arrow.up")
+                            .foregroundColor(PeakLinkTheme.accentOrange)
+                    }
+                    Button("重設指標與清除地圖診斷", role: .destructive) {
+                        appState.mapDiag.clear()
+                    }
+                }
+
                 Section("PeakLink iOS 資訊") {
-                    Text("版本：v1.0.0（終極完整版）")
+                    Text("版本：v2.0.0（MapLibre 離線向量魯地圖＋PMTiles 飛航模式自動吸附路由＋DEM 3D 陰影＋百岳）")
                         .font(.caption.bold())
                     Text("包含：越野跑／登山雙模式、AppIcon、台灣魯地圖快取＆區域預載、.mbtiles 離線圖資引擎、2D/3D 山岳視角、互動式 GPX 路線規劃器（BRouter 自動吸附＋手繪直線＋草稿恢復）、EP/坡度分析、偏離警告（聲音＋震動）、多段 trkseg GPX 匯出至 Garmin Connect、BLE 心跳帶／溫度計／電量、診斷 CSV、LINE 定時＆離線佇列報平安，以及 Garmin Connect IQ 封包橋接層（peaklink-ciq://）。")
                         .font(.caption2)
@@ -277,6 +422,22 @@ struct DeviceAndSettingsTabView: View {
                     let ok = appState.offlineMapManager.importMbtiles(from: url)
                     appState.toastMessage = ok ? "已匯入離線圖資：\(url.lastPathComponent)" : "匯入 .mbtiles 失敗"
                 }
+            }
+            .alert("取消下載", isPresented: Binding(
+                get: { cancelTargetKind != nil },
+                set: { if !$0 { cancelTargetKind = nil } }
+            )) {
+                Button("刪除未完成檔案", role: .destructive) {
+                    if let k = cancelTargetKind { appState.packageDownloader.cancel(k, deletePartial: true) }
+                    cancelTargetKind = nil
+                }
+                Button("保留續傳檔") {
+                    if let k = cancelTargetKind { appState.packageDownloader.cancel(k, deletePartial: false) }
+                    cancelTargetKind = nil
+                }
+                Button("返回", role: .cancel) { cancelTargetKind = nil }
+            } message: {
+                Text("是否刪除未完成的暫存檔案？保留後下次可從斷點繼續下載。")
             }
         }
     }

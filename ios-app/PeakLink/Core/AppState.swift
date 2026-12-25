@@ -11,8 +11,14 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var currentAccuracyM: Double?
     @Published var followMode: Bool = true
     @Published var followReturnCountdownSec: Int = 0
+    @Published var recenterTrigger: Int = 0
+    @Published var mapCameraMode: MapCameraMode = .following
     @Published var is3DMapMode: Bool = false
-    @Published var currentMapRegion: MKCoordinateRegion = MKCoordinateRegion(
+    @Published var showHillshade3D: Bool = true
+    @Published var baiyueSettings: BaiyueStyleSettings = BaiyueStyleSettings()
+    @Published var memoryWarningTick: Int = 0
+    // 刻意不設為 @Published，避免 regionDidChangeAnimated → SwiftUI 重繪 → updateUIView 的無限回饋迴圈
+    var latestMapRegion: MKCoordinateRegion = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 23.85, longitude: 121.05),
         span: MKCoordinateSpan(latitudeDelta: 0.4, longitudeDelta: 0.4)
     )
@@ -56,6 +62,11 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     let offlineMapManager = OfflineMapManager()
     let routePlanner = RoutePlannerEngine()
     let watchBridge = GarminWatchBridge()
+    let mapDiag = MapDiagnosticsMonitor()
+    let demEngine = DemElevationEngine()
+    let packageDownloader = OfflinePackageDownloader()
+    let pmTilesServer = LocalPmTilesServer()
+    lazy var offlineRouter = OfflinePmtilesRouter(demEngine: demEngine)
 
     private let locationManager = CLLocationManager()
     private let altimeter = CMAltimeter()
@@ -69,6 +80,8 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var lastAutoReportSentAt: Date?
     private let offRouteSettingsKey = "peaklink_offroute_settings"
     private let activityModeKey = "peaklink_activity_mode"
+    private let showHillshadeKey = "peaklink_show_hillshade_3d"
+    private let baiyueSettingsKey = "peaklink_baiyue_settings"
 
     override init() {
         super.init()
@@ -93,6 +106,37 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         watchBridge.onTelemetryReceived = { [weak self] pkt in
             self?.applyWatchPacketIfActive(pkt)
         }
+        if UserDefaults.standard.object(forKey: showHillshadeKey) != nil {
+            showHillshade3D = UserDefaults.standard.bool(forKey: showHillshadeKey)
+        }
+        if let data = UserDefaults.standard.data(forKey: baiyueSettingsKey),
+           let s = try? JSONDecoder().decode(BaiyueStyleSettings.self, from: data) {
+            baiyueSettings = s
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.memoryWarningTick += 1
+            self?.mapDiag.logDownloadEvent(stage: "memory_warning", fileName: "tile_cache", detail: "released_rebuildable_cache")
+        }
+        offlineMapManager.onDownloadEvent = { [weak self] stage, file, doneBytes, totalBytes, errCode, detail in
+            self?.mapDiag.logDownloadEvent(stage: stage, fileName: file, downloadedBytes: doneBytes, totalBytes: totalBytes, errorCode: errCode, detail: detail)
+        }
+        packageDownloader.onDiagEvent = { [weak self] stage, file, doneBytes, totalBytes, errCode, detail in
+            self?.mapDiag.logDownloadEvent(stage: stage, fileName: file, downloadedBytes: doneBytes, totalBytes: totalBytes, errorCode: errCode, detail: detail)
+        }
+        packageDownloader.onDemUpdated = { [weak self] in
+            self?.demEngine.invalidateCache()
+            self?.objectWillChange.send()
+        }
+        packageDownloader.onPmTilesUpdated = { [weak self] in
+            self?.startPmTilesIfInstalled()
+        }
+        routePlanner.offlineRouter = offlineRouter
+        startPmTilesIfInstalled()
+        mapDiag.startDisplayLink()
         bleManager.$lowBatteryAlert
             .compactMap { $0 }
             .sink { [weak self] alert in
@@ -104,7 +148,10 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             bleManager.objectWillChange.eraseToAnyPublisher(),
             offlineMapManager.objectWillChange.eraseToAnyPublisher(),
             routePlanner.objectWillChange.eraseToAnyPublisher(),
-            watchBridge.objectWillChange.eraseToAnyPublisher()
+            watchBridge.objectWillChange.eraseToAnyPublisher(),
+            mapDiag.objectWillChange.eraseToAnyPublisher(),
+            packageDownloader.objectWillChange.eraseToAnyPublisher(),
+            pmTilesServer.objectWillChange.eraseToAnyPublisher()
         )
         .sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -161,6 +208,29 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         routePlanner.profile = mode == .trailRun ? .trailRun : .hiking
         diagLogger.logEvent("mode_switch:\(mode.rawValue)")
         toastMessage = "已切換為「\(mode.label)」模式"
+    }
+
+    func startPmTilesIfInstalled() {
+        let url = packageDownloader.pmTilesFileUrl
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        pmTilesServer.start(pmTilesUrl: url)
+        offlineRouter.attachReader(pmTilesServer.reader)
+        if offlineMapManager.layerMode == .rudyMap {
+            offlineMapManager.setLayerMode(.rudyVector)
+        }
+        mapDiag.logDownloadEvent(stage: "pmtiles_ready", fileName: url.lastPathComponent, detail: "offline_vector_and_router_active")
+    }
+
+    func setShowHillshade3D(_ enabled: Bool) {
+        showHillshade3D = enabled
+        UserDefaults.standard.set(enabled, forKey: showHillshadeKey)
+    }
+
+    func updateBaiyueSettings(_ s: BaiyueStyleSettings) {
+        baiyueSettings = s
+        if let data = try? JSONEncoder().encode(s) {
+            UserDefaults.standard.set(data, forKey: baiyueSettingsKey)
+        }
     }
 
     func handleIncomingUrl(_ url: URL) {
@@ -314,6 +384,8 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
             followReturnCountdownSec = remain
             if elapsed >= 10.0 {
                 followMode = true
+                mapCameraMode = .recentering
+                recenterTrigger += 1
                 followDragTimestamp = nil
                 followReturnCountdownSec = 0
                 diagLogger.logEvent("follow_auto_resume_10s")
@@ -423,7 +495,12 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func onMapManualDrag() {
-        if followMode { followMode = false }
+        if followMode {
+            followMode = false
+            mapCameraMode = .manualPanPauseFollow
+        } else {
+            mapCameraMode = .freeBrowse
+        }
         if !routePlanner.isPlanning {
             followDragTimestamp = Date()
             followReturnCountdownSec = 10
@@ -432,6 +509,8 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func recenterFollowMode() {
         followMode = true
+        mapCameraMode = .recentering
+        recenterTrigger += 1
         followDragTimestamp = nil
         followReturnCountdownSec = 0
     }

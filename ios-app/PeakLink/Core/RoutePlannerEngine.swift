@@ -56,6 +56,7 @@ final class RoutePlannerEngine: ObservableObject {
     private var undoStack: [([GeoPoint], [PlannedSegment])] = []
     private var redoStack: [([GeoPoint], [PlannedSegment])] = []
     private var activeTask: Task<Void, Never>?
+    var offlineRouter: OfflinePmtilesRouter?
 
     private let draftUrl: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -179,11 +180,50 @@ final class RoutePlannerEngine: ObservableObject {
         }
 
         isRouting = true
-        statusText = "正在吸附山徑／道路計算中..."
-        let currentProfile = profile.brouterProfile
+        let useOffline = offlineRouter?.isAvailable == true
+        statusText = useOffline ? "飛航模式離線吸附山徑計算中..." : "正在吸附山徑／道路計算中..."
+        let selectedProfile = profile
+        let brouterProfile = profile.brouterProfile
 
         activeTask = Task {
-            let result = await fetchBRouterSegment(from: from, to: to, brouterProfile: currentProfile)
+            // 1. 優先使用 100% 離線 PMTiles MVT A* 自動吸附路由（飛航模式直接可用）
+            if let router = self.offlineRouter, router.isAvailable {
+                let offRes = router.route(from: from, to: to, profile: selectedProfile)
+                if Task.isCancelled { return }
+                switch offRes {
+                case .success(let pts):
+                    await MainActor.run {
+                        self.isRouting = false
+                        self.segments.append(PlannedSegment(points: pts, isStraightLine: false))
+                        let stats = ElevationAndEpEngine.analyze(routeName: "Draft", rawPoints: self.allPoints)
+                        self.statusText = String(format: "✓ 離線山徑吸附 · 3D %.2f km · ↑%.0fm · EP %.2f", stats.distance3dKm, stats.ascentM, stats.ep)
+                        self.saveDraft()
+                    }
+                    return
+                case .failure(let offErr):
+                    // 若離線失敗且有網路則嘗試線上 BRouter 備援；否則明確告知錯誤，絕不偷偷畫直線
+                    let onlineRes = await self.fetchBRouterSegment(from: from, to: to, brouterProfile: brouterProfile)
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        self.isRouting = false
+                        switch onlineRes {
+                        case .success(let pts):
+                            self.segments.append(PlannedSegment(points: pts, isStraightLine: false))
+                            let stats = ElevationAndEpEngine.analyze(routeName: "Draft", rawPoints: self.allPoints)
+                            self.statusText = String(format: "已吸附路線(線上) · 3D %.2f km · ↑%.0fm · EP %.2f", stats.distance3dKm, stats.ascentM, stats.ep)
+                            self.saveDraft()
+                        case .failure:
+                            if !self.waypoints.isEmpty { self.waypoints.removeLast() }
+                            self.statusText = "⚠ 離線路由失敗：\(offErr.localizedDescription)（可切換「手繪直線」）"
+                            self.saveDraft()
+                        }
+                    }
+                    return
+                }
+            }
+
+            // 2. 尚未下載 PMTiles 時走線上 BRouter
+            let result = await fetchBRouterSegment(from: from, to: to, brouterProfile: brouterProfile)
             if Task.isCancelled { return }
             await MainActor.run {
                 self.isRouting = false
@@ -194,9 +234,8 @@ final class RoutePlannerEngine: ObservableObject {
                     self.statusText = String(format: "已吸附路線 · 3D %.2f km · ↑%.0fm · EP %.2f", stats.distance3dKm, stats.ascentM, stats.ep)
                     self.saveDraft()
                 case .failure(let errMsg):
-                    // 嚴禁偷偷改畫直線！移除失敗的最後一點並明確告知使用者
                     if !self.waypoints.isEmpty { self.waypoints.removeLast() }
-                    self.statusText = "⚠ 無法自動吸附：\(errMsg)（請確認網路或切換「手繪直線」模式）"
+                    self.statusText = "⚠ 無法自動吸附：\(errMsg)（請下載向量魯地圖 .pmtiles 或切換「手繪直線」）"
                     self.saveDraft()
                 }
             }
