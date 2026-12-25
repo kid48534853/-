@@ -718,10 +718,7 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 isUserInteracting = true
-                if let mapView = gesture.view as? MKMapView {
-                    // 立即停止進行中的程式跟隨動畫
-                    mapView.setCenter(mapView.centerCoordinate, animated: false)
-                }
+                
                 DispatchQueue.main.async { self.parent.onManualDrag() }
             case .ended, .cancelled, .failed:
                 isUserInteracting = false
