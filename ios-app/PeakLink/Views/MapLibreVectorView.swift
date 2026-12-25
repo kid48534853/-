@@ -94,6 +94,9 @@ struct MapLibreVectorView: UIViewRepresentable {
             super.init()
             self.coordinate = poi.coordinate
             self.title = poi.shortTitle
+     }
+     required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
         }
     }
 
