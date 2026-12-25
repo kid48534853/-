@@ -719,13 +719,23 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
         map.delegate = context.coordinator
         map.showsUserLocation = false // 改由自訂高對比三角形定位點取代系統藍點
         map.showsCompass = true
-        map.showsScale = true
+        map.showsScale = false // 改用自訂位置 MKScaleView，避免被左上角 GPS 狀態欄遮擋
         map.isUserInteractionEnabled = true
         map.isScrollEnabled = true
         map.isZoomEnabled = true
         map.isRotateEnabled = true
         map.isPitchEnabled = true
         map.overrideUserInterfaceStyle = .dark
+
+        let scaleView = MKScaleView(mapView: map)
+        scaleView.scaleVisibility = .visible
+        scaleView.legendAlignment = .leading
+        scaleView.translatesAutoresizingMaskIntoConstraints = false
+        map.addSubview(scaleView)
+        NSLayoutConstraint.activate([
+            scaleView.leadingAnchor.constraint(equalTo: map.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            scaleView.topAnchor.constraint(equalTo: map.safeAreaLayoutGuide.topAnchor, constant: 56)
+        ])
 
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleUserGesture(_:)))
         pan.delegate = context.coordinator
@@ -787,19 +797,19 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
                 rudy.onTileStart = { [weak mapDiag] in mapDiag?.recordTileStart() }
                 rudy.onTileEnd = { [weak mapDiag] hit in mapDiag?.recordTileEnd(cacheHit: hit) }
                 coord.rudyOverlay = rudy
-                map.addOverlay(rudy, level: .aboveLabels)
+                map.addOverlay(rudy, level: .aboveRoads)
             case .mbtiles:
                 map.mapType = .standard
                 if let url = activeMbtilesUrl, let mb = MbtilesTileOverlay(fileUrl: url) {
                     mb.onTileStart = { [weak mapDiag] in mapDiag?.recordTileStart() }
                     mb.onTileEnd = { [weak mapDiag] hit in mapDiag?.recordTileEnd(cacheHit: hit) }
-                    map.addOverlay(mb, level: .aboveLabels)
+                    map.addOverlay(mb, level: .aboveRoads)
                 }
             }
             if showHillshade3D && hasDem {
                 let hs = HillshadeTileOverlay(demEngine: demEngine)
                 coord.hillshadeOverlay = hs
-                map.addOverlay(hs, level: .aboveLabels)
+                map.addOverlay(hs, level: .aboveRoads)
             }
         }
 
@@ -821,24 +831,24 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             map.removeOverlays(map.overlays.filter { $0 is TaggedPolyline })
             map.removeAnnotations(map.annotations.filter { $0 is RouteArrowAnnotation || $0 is WaypointBadgeAnnotation })
 
-            // 圖層順序：規劃路徑描邊 -> 規劃路徑主線 -> 實際軌跡 -> 偏離返回線
+            // 圖層順序（全部置於 .aboveLabels，確保任何倍率都浮於魯地圖與陰影之上）
             if let route = activeRoute, route.points.count >= 2 {
                 let split = RouteArrowSampler.splitRoute(points: route.points, nearestPoint: nearestPoint)
                 if split.completed.count >= 2 {
                     let cCase = TaggedPolyline(coordinates: split.completed.map { $0.coordinate }, count: split.completed.count)
                     cCase.tag = "route_casing_done"
-                    map.addOverlay(cCase)
+                    map.addOverlay(cCase, level: .aboveLabels)
                     let cLine = TaggedPolyline(coordinates: split.completed.map { $0.coordinate }, count: split.completed.count)
                     cLine.tag = "route_done"
-                    map.addOverlay(cLine)
+                    map.addOverlay(cLine, level: .aboveLabels)
                 }
                 if split.remaining.count >= 2 {
                     let rCase = TaggedPolyline(coordinates: split.remaining.map { $0.coordinate }, count: split.remaining.count)
                     rCase.tag = "route_casing"
-                    map.addOverlay(rCase)
+                    map.addOverlay(rCase, level: .aboveLabels)
                     let rLine = TaggedPolyline(coordinates: split.remaining.map { $0.coordinate }, count: split.remaining.count)
                     rLine.tag = "route_main"
-                    map.addOverlay(rLine)
+                    map.addOverlay(rLine, level: .aboveLabels)
                 }
                 if routeVisualSettings.showDirectionArrows {
                     let arrows = RouteArrowSampler.sampleArrows(points: route.points)
@@ -858,14 +868,14 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
                 if !seg.isStraightLine {
                     let casing = TaggedPolyline(coordinates: coords, count: coords.count)
                     casing.tag = "route_casing"
-                    map.addOverlay(casing)
+                    map.addOverlay(casing, level: .aboveLabels)
                     let main = TaggedPolyline(coordinates: coords, count: coords.count)
                     main.tag = "route_main"
-                    map.addOverlay(main)
+                    map.addOverlay(main, level: .aboveLabels)
                 } else {
                     let straight = TaggedPolyline(coordinates: coords, count: coords.count)
                     straight.tag = "plan_straight"
-                    map.addOverlay(straight)
+                    map.addOverlay(straight, level: .aboveLabels)
                 }
             }
             if isPlanning {
@@ -882,14 +892,14 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             for seg in liveTrackSegments where seg.count >= 2 {
                 let poly = TaggedPolyline(coordinates: seg.map { $0.coordinate }, count: seg.count)
                 poly.tag = "track"
-                map.addOverlay(poly)
+                map.addOverlay(poly, level: .aboveLabels)
             }
 
             // 偏離返回提示線（黃虛線）
             if showReturnLine, let u = userLocation, let n = nearestPoint {
                 let poly = TaggedPolyline(coordinates: [u.coordinate, n.coordinate], count: 2)
                 poly.tag = "return"
-                map.addOverlay(poly)
+                map.addOverlay(poly, level: .aboveLabels)
             }
         }
 
@@ -913,7 +923,7 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
                 if let oldC = coord.accuracyCircle { map.removeOverlay(oldC) }
                 let c = MKCircle(center: loc.coordinate, radius: min(200.0, acc))
                 coord.accuracyCircle = c
-                map.addOverlay(c)
+                map.addOverlay(c, level: .aboveLabels)
             }
         }
 

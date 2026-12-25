@@ -56,7 +56,7 @@ final class RudyTileOverlay: MKTileOverlay {
         super.init(urlTemplate: "https://tile.happyman.idv.tw/map/moi_osm/{z}/{x}/{y}.png")
         self.canReplaceMapContent = true
         self.minimumZ = 6
-        self.maximumZ = 18
+        self.maximumZ = 17 // happyman 魯地圖最高提供 Z17，超過時讓 MKMapView 自動平滑放大不再變黑格
     }
 
     func clearMemoryCache() {
