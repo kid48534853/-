@@ -16,6 +16,12 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var is3DMapMode: Bool = false
     @Published var showHillshade3D: Bool = true
     @Published var baiyueSettings: BaiyueStyleSettings = BaiyueStyleSettings()
+    @Published var routeVisualSettings: RouteVisualSettings = RouteVisualSettings()
+    @Published var mapOrientationMode: MapOrientationMode = .northUp
+    @Published var currentMapHeadingDeg: Double = 0
+    @Published var smoothedHeadingDeg: Double?
+    @Published var headingSource: HeadingSource = .none
+    @Published var isLocationUncertain: Bool = true
     @Published var memoryWarningTick: Int = 0
     // 刻意不設為 @Published，避免 regionDidChangeAnimated → SwiftUI 重繪 → updateUIView 的無限回饋迴圈
     var latestMapRegion: MKCoordinateRegion = MKCoordinateRegion(
@@ -67,6 +73,7 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     let packageDownloader = OfflinePackageDownloader()
     let pmTilesServer = LocalPmTilesServer()
     lazy var offlineRouter = OfflinePmtilesRouter(demEngine: demEngine)
+    let headingEngine = HeadingEngine()
 
     private let locationManager = CLLocationManager()
     private let altimeter = CMAltimeter()
@@ -82,6 +89,8 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let activityModeKey = "peaklink_activity_mode"
     private let showHillshadeKey = "peaklink_show_hillshade_3d"
     private let baiyueSettingsKey = "peaklink_baiyue_settings"
+    private let routeVisualSettingsKey = "peaklink_route_visual_settings"
+    private let orientationModeKey = "peaklink_map_orientation_mode"
 
     override init() {
         super.init()
@@ -112,6 +121,14 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         if let data = UserDefaults.standard.data(forKey: baiyueSettingsKey),
            let s = try? JSONDecoder().decode(BaiyueStyleSettings.self, from: data) {
             baiyueSettings = s
+        }
+        if let data = UserDefaults.standard.data(forKey: routeVisualSettingsKey),
+           let s = try? JSONDecoder().decode(RouteVisualSettings.self, from: data) {
+            routeVisualSettings = s
+        }
+        if let raw = UserDefaults.standard.string(forKey: orientationModeKey),
+           let om = MapOrientationMode(rawValue: raw) {
+            mapOrientationMode = om
         }
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -191,6 +208,10 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         locationManager.pausesLocationUpdatesAutomatically = false
         locationManager.requestWhenInUseAuthorization()
         locationManager.startUpdatingLocation()
+        if CLLocationManager.headingAvailable() {
+            locationManager.headingFilter = 2
+            locationManager.startUpdatingHeading()
+        }
 
         startMotionSensors()
         startHeartbeatTimer()
@@ -230,6 +251,42 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         baiyueSettings = s
         if let data = try? JSONEncoder().encode(s) {
             UserDefaults.standard.set(data, forKey: baiyueSettingsKey)
+        }
+    }
+
+    func updateRouteVisualSettings(_ s: RouteVisualSettings) {
+        routeVisualSettings = s
+        if let data = try? JSONEncoder().encode(s) {
+            UserDefaults.standard.set(data, forKey: routeVisualSettingsKey)
+        }
+    }
+
+    func setMapOrientationMode(_ mode: MapOrientationMode) {
+        mapOrientationMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: orientationModeKey)
+        if mode == .courseUp {
+            followMode = true
+            recenterTrigger += 1
+        } else if mode == .northUp {
+            recenterTrigger += 1
+        }
+        diagLogger.logEvent("orientation_mode:\(mode.rawValue)")
+    }
+
+    func cycleMapOrientationMode() {
+        switch mapOrientationMode {
+        case .northUp: setMapOrientationMode(.courseUp)
+        case .courseUp: setMapOrientationMode(.freeRotate)
+        case .freeRotate: setMapOrientationMode(.northUp)
+        }
+    }
+
+    func updateObservedMapHeading(_ deg: Double) {
+        let norm = HeadingEngine.normalize(deg)
+        if abs(HeadingEngine.shortestAngleDelta(from: currentMapHeadingDeg, to: norm)) >= 3.0 {
+            DispatchQueue.main.async {
+                self.currentMapHeadingDeg = norm
+            }
         }
     }
 
@@ -376,6 +433,10 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
 
         bleManager.checkStaleness(now: now)
         watchBridge.checkTimeout(now: now)
+        let uncertainNow = headingEngine.isUncertain(now: now)
+        if isLocationUncertain != uncertainNow {
+            isLocationUncertain = uncertainNow
+        }
 
         // 地圖拖曳後 10 秒自動回歸（規劃路線模式時暫停自動回歸）
         if !routePlanner.isPlanning && !followMode, let dragTime = followDragTimestamp {
@@ -828,6 +889,15 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
         )
         currentLocation = gp
         currentAccuracyM = loc.horizontalAccuracy
+        headingEngine.updateLocation(
+            speedMps: loc.speed >= 0 ? loc.speed : nil,
+            courseDeg: loc.course >= 0 ? loc.course : nil,
+            accuracyM: loc.horizontalAccuracy,
+            timestamp: loc.timestamp
+        )
+        smoothedHeadingDeg = headingEngine.smoothedHeadingDeg
+        headingSource = headingEngine.currentSource
+        isLocationUncertain = headingEngine.isUncertain()
 
         if activeRoute != nil {
             let eval = offRouteDetector.evaluate(curPos: gp, accuracyMeters: loc.horizontalAccuracy, activityState: activityState)
@@ -849,5 +919,12 @@ final class AppState: NSObject, ObservableObject, CLLocationManagerDelegate {
                 showOffRouteBanner = false
             }
         }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        let deg = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+        headingEngine.updateCompass(trueOrMagneticHeadingDeg: deg)
+        smoothedHeadingDeg = headingEngine.smoothedHeadingDeg
+        headingSource = headingEngine.currentSource
     }
 }

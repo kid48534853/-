@@ -9,8 +9,8 @@ options:
 settings:
   base:
     PRODUCT_BUNDLE_IDENTIFIER: com.peaklink.offlinemap
-    MARKETING_VERSION: "2.0.0"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "2.2.0"
+    CURRENT_PROJECT_VERSION: "10"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1"
     DEVELOPMENT_LANGUAGE: zh-Hant
@@ -39,8 +39,8 @@ targets:
       path: PeakLink/Info.plist
       properties:
         CFBundleDisplayName: PeakLink 登山
-        CFBundleShortVersionString: "2.0.0"
-        CFBundleVersion: "7"
+        CFBundleShortVersionString: "2.2.0"
+        CFBundleVersion: "10"
         LSRequiresIPhoneOS: true
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}

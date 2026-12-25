@@ -9,6 +9,7 @@ struct MapTabView: View {
     @State private var plannedNameInput: String = ""
     @State private var plannerPreviewRoute: GpxRoute?
     @State private var selectedPoi: MountainPoi?
+    @State private var showUserLocDetail = false
 
     var body: some View {
         ZStack {
@@ -16,9 +17,15 @@ struct MapTabView: View {
                 MapLibreVectorView(
                     styleUrl: styleUrl,
                     userLocation: appState.currentLocation,
+                    userHeadingDeg: appState.smoothedHeadingDeg,
+                    headingSource: appState.headingSource,
+                    orientationMode: appState.mapOrientationMode,
+                    isLocationUncertain: appState.isLocationUncertain,
+                    routeVisualSettings: appState.routeVisualSettings,
                     activeRoute: appState.activeRoute,
                     liveTrackSegments: appState.liveTrackSegments,
-                    nearestPoint: appState.showOffRouteBanner ? appState.offRouteEval.nearestPoint : nil,
+                    nearestPoint: appState.offRouteEval.nearestPoint,
+                    showReturnLine: appState.showOffRouteBanner,
                     plannedSegments: appState.routePlanner.segments,
                     plannedWaypoints: appState.routePlanner.waypoints,
                     isPlanning: appState.routePlanner.isPlanning,
@@ -35,8 +42,14 @@ struct MapTabView: View {
                     onRegionChanged: { center, _ in
                         appState.latestMapRegion.center = center
                     },
+                    onMapHeadingChanged: { deg in
+                        appState.updateObservedMapHeading(deg)
+                    },
                     onSelectPoi: { poi in
                         selectedPoi = poi
+                    },
+                    onSelectUserLocation: {
+                        showUserLocDetail = true
                     },
                     mapDiag: appState.mapDiag
                 )
@@ -44,9 +57,15 @@ struct MapTabView: View {
             } else {
                 PeakLinkMapViewRepresentable(
                     userLocation: appState.currentLocation,
+                    userHeadingDeg: appState.smoothedHeadingDeg,
+                    headingSource: appState.headingSource,
+                    orientationMode: appState.mapOrientationMode,
+                    isLocationUncertain: appState.isLocationUncertain,
+                    routeVisualSettings: appState.routeVisualSettings,
                     activeRoute: appState.activeRoute,
                     liveTrackSegments: appState.liveTrackSegments,
-                    nearestPoint: appState.showOffRouteBanner ? appState.offRouteEval.nearestPoint : nil,
+                    nearestPoint: appState.offRouteEval.nearestPoint,
+                    showReturnLine: appState.showOffRouteBanner,
                     plannedSegments: appState.routePlanner.segments,
                     plannedWaypoints: appState.routePlanner.waypoints,
                     isPlanning: appState.routePlanner.isPlanning,
@@ -68,8 +87,14 @@ struct MapTabView: View {
                     onRegionChanged: { region in
                         appState.latestMapRegion = region
                     },
+                    onMapHeadingChanged: { deg in
+                        appState.updateObservedMapHeading(deg)
+                    },
                     onSelectPoi: { poi in
                         selectedPoi = poi
+                    },
+                    onSelectUserLocation: {
+                        showUserLocDetail = true
                     },
                     mapDiag: appState.mapDiag,
                     locSource: appState.watchBridge.isUsingWatchSource ? "watch" : "phone",
@@ -216,6 +241,22 @@ struct MapTabView: View {
                 HStack {
                     Spacer()
                     VStack(spacing: 9) {
+                        Button { appState.cycleMapOrientationMode() } label: {
+                            VStack(spacing: 1) {
+                                Text("▲N")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(appState.mapOrientationMode == .courseUp ? PeakLinkTheme.accentRed : PeakLinkTheme.textPrimary)
+                                    .rotationEffect(.degrees(-appState.currentMapHeadingDeg))
+                                Text(appState.mapOrientationMode.shortLabel)
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundColor(appState.mapOrientationMode == .courseUp ? PeakLinkTheme.accentOrange : PeakLinkTheme.textSecondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(PeakLinkTheme.bgSurface.opacity(0.94))
+                            .cornerRadius(12)
+                        }
+
                         Button { showReportSheet = true } label: {
                             Text("報平安")
                                 .font(.caption2.bold())
@@ -275,7 +316,6 @@ struct MapTabView: View {
                     .padding(.trailing, 10)
                 }
 
-                // 底部：規劃工具列 或 活動數據列
                 if appState.routePlanner.isPlanning {
                     plannerToolbar
                 } else {
@@ -297,6 +337,17 @@ struct MapTabView: View {
         .sheet(item: $selectedPoi) { poi in
             MountainPoiDetailSheet(poi: poi, userLocation: appState.currentLocation)
                 .presentationDetents([.height(260)])
+        }
+        .sheet(isPresented: $showUserLocDetail) {
+            UserLocationDetailSheet(
+                location: appState.currentLocation,
+                accuracyM: appState.currentAccuracyM,
+                sourceLabel: appState.watchBridge.isUsingWatchSource ? "Garmin 手錶 GPS" : "iPhone GPS",
+                headingDeg: appState.smoothedHeadingDeg,
+                headingSource: appState.headingSource,
+                isUncertain: appState.isLocationUncertain
+            )
+            .presentationDetents([.height(260)])
         }
         .alert("儲存規劃路線", isPresented: $showSavePlannerAlert) {
             TextField("輸入自訂路線名稱", text: $plannedNameInput)
@@ -409,6 +460,58 @@ struct MapTabView: View {
     }
 }
 
+struct UserLocationDetailSheet: View {
+    let location: GeoPoint?
+    let accuracyM: Double?
+    let sourceLabel: String
+    let headingDeg: Double?
+    let headingSource: HeadingSource
+    let isUncertain: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("自身定位資訊")
+                    .font(.headline)
+                    .foregroundColor(PeakLinkTheme.textPrimary)
+                Spacer()
+                Text(isUncertain ? "定位不確定／逾時" : "定位正常")
+                    .font(.caption.bold())
+                    .foregroundColor(PeakLinkTheme.bgPrimary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(isUncertain ? PeakLinkTheme.accentOrange : PeakLinkTheme.accentGreen)
+                    .cornerRadius(6)
+            }
+            if let loc = location {
+                Text(String(format: "座標：%.6f, %.6f (WGS84)", loc.lat, loc.lon))
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(PeakLinkTheme.textPrimary)
+                Text("海拔：\(loc.ele.map { String(format: "%.0f m", $0) } ?? "--")")
+                    .font(.subheadline)
+                    .foregroundColor(PeakLinkTheme.textSecondary)
+            } else {
+                Text("尚未取得定位座標")
+                    .font(.subheadline)
+                    .foregroundColor(PeakLinkTheme.textSecondary)
+            }
+            Text("定位來源：\(sourceLabel) · 精度 \(accuracyM.map { String(format: "±%.0f m", $0) } ?? "--")")
+                .font(.subheadline)
+                .foregroundColor(PeakLinkTheme.accentBlue)
+            Text("方向角：\(headingDeg.map { String(format: "%.0f° (%@)", $0, OffRouteDetector.compassText(for: $0)) } ?? "--")")
+                .font(.subheadline.bold())
+                .foregroundColor(PeakLinkTheme.accentOrange)
+            Text("方向來源：\(headingSource.label)（圓形平均 EMA 平滑）")
+                .font(.caption2)
+                .foregroundColor(PeakLinkTheme.textSecondary)
+            Spacer()
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PeakLinkTheme.bgPrimary)
+    }
+}
+
 struct MountainPoiDetailSheet: View {
     let poi: MountainPoi
     let userLocation: GeoPoint?
@@ -476,11 +579,117 @@ final class BaiyueAnnotation: MKPointAnnotation {
     }
 }
 
+final class RouteArrowAnnotation: MKPointAnnotation {
+    let bearingDeg: Double
+    init(point: RouteArrowPoint) {
+        self.bearingDeg = point.bearingDeg
+        super.init()
+        self.coordinate = CLLocationCoordinate2D(latitude: point.lat, longitude: point.lon)
+    }
+}
+
+final class WaypointBadgeAnnotation: MKPointAnnotation {
+    let label: String
+    let fillColor: UIColor
+    init(coord: CLLocationCoordinate2D, label: String, fillColor: UIColor) {
+        self.label = label
+        self.fillColor = fillColor
+        super.init()
+        self.coordinate = coord
+        self.title = label
+    }
+}
+
+final class UserTriangleAnnotation: MKPointAnnotation {
+    override init() {
+        super.init()
+        self.title = "目前位置"
+    }
+}
+
+enum MapMarkerRenderer {
+    /// 28x28 pt 高對比自身定位三角形（中心對齊座標，尖端朝上 0°）
+    static func renderUserTriangle(uncertain: Bool) -> UIImage {
+        let size = CGSize(width: 28, height: 28)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: 14, y: 2))    // 頂端尖角
+            path.addLine(to: CGPoint(x: 24, y: 24))
+            path.addLine(to: CGPoint(x: 14, y: 19)) // 尾端凹口，清楚與路線 chevron 區分
+            path.addLine(to: CGPoint(x: 4, y: 24))
+            path.close()
+
+            if uncertain {
+                UIColor(red: 0.55, green: 0.60, blue: 0.68, alpha: 0.35).setFill()
+                path.fill()
+                UIColor(red: 0.78, green: 0.82, blue: 0.88, alpha: 0.95).setStroke()
+                path.lineWidth = 2.2
+                path.stroke()
+            } else {
+                UIColor(red: 0.0, green: 0.52, blue: 1.0, alpha: 1.0).setFill() // 電光藍，與洋紅/橘/綠路線清楚區分
+                path.fill()
+                UIColor.white.setStroke()
+                path.lineWidth = 2.4
+                path.stroke()
+            }
+        }
+    }
+
+    /// 沿規劃路徑的方向箭頭（chevron，尺寸較小不遮擋路徑細節）
+    static func renderRouteChevron(color: UIColor) -> UIImage {
+        let size = CGSize(width: 16, height: 16)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            let casing = UIBezierPath()
+            casing.move(to: CGPoint(x: 4, y: 11))
+            casing.addLine(to: CGPoint(x: 8, y: 4.5))
+            casing.addLine(to: CGPoint(x: 12, y: 11))
+            casing.lineJoinStyle = .round
+            casing.lineCapStyle = .round
+            UIColor(red: 0.04, green: 0.06, blue: 0.10, alpha: 0.95).setStroke()
+            casing.lineWidth = 4.6
+            casing.stroke()
+
+            UIColor.white.setStroke()
+            casing.lineWidth = 2.2
+            casing.stroke()
+        }
+    }
+
+    static func renderWaypointBadge(label: String, fillColor: UIColor) -> UIImage {
+        let size = CGSize(width: 24, height: 24)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            let rect = CGRect(x: 2, y: 2, width: 20, height: 20)
+            let oval = UIBezierPath(ovalIn: rect)
+            fillColor.setFill()
+            oval.fill()
+            UIColor.white.setStroke()
+            oval.lineWidth = 2.0
+            oval.stroke()
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 10, weight: .bold),
+                .foregroundColor: UIColor.white
+            ]
+            let s = (label as NSString).size(withAttributes: attrs)
+            (label as NSString).draw(at: CGPoint(x: (24 - s.width) / 2, y: (24 - s.height) / 2), withAttributes: attrs)
+        }
+    }
+}
+
 struct PeakLinkMapViewRepresentable: UIViewRepresentable {
     var userLocation: GeoPoint?
+    var userHeadingDeg: Double?
+    var headingSource: HeadingSource
+    var orientationMode: MapOrientationMode
+    var isLocationUncertain: Bool
+    var routeVisualSettings: RouteVisualSettings
     var activeRoute: GpxRoute?
     var liveTrackSegments: [[GeoPoint]]
     var nearestPoint: GeoPoint?
+    var showReturnLine: Bool
     var plannedSegments: [PlannedSegment]
     var plannedWaypoints: [GeoPoint]
     var isPlanning: Bool
@@ -496,7 +705,9 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
     var onManualDrag: () -> Void
     var onTapCoordinate: (CLLocationCoordinate2D) -> Void
     var onRegionChanged: (MKCoordinateRegion) -> Void
+    var onMapHeadingChanged: (Double) -> Void
     var onSelectPoi: (MountainPoi) -> Void
+    var onSelectUserLocation: () -> Void
     var mapDiag: MapDiagnosticsMonitor
     var locSource: String
     var locAccuracyM: Double?
@@ -506,12 +717,16 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView()
         map.delegate = context.coordinator
-        map.showsUserLocation = true
+        map.showsUserLocation = false // 改由自訂高對比三角形定位點取代系統藍點
         map.showsCompass = true
         map.showsScale = true
+        map.isUserInteractionEnabled = true
+        map.isScrollEnabled = true
+        map.isZoomEnabled = true
+        map.isRotateEnabled = true
+        map.isPitchEnabled = true
         map.overrideUserInterfaceStyle = .dark
 
-        // 掛載同步手勢監聽，徹底分離手動拖曳／縮放／旋轉與程式相機控制
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleUserGesture(_:)))
         pan.delegate = context.coordinator
         pan.cancelsTouchesInView = false
@@ -530,6 +745,8 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tap.cancelsTouchesInView = false
+        tap.isEnabled = isPlanning
+        context.coordinator.planTapGesture = tap
         map.addGestureRecognizer(tap)
 
         let region = MKCoordinateRegion(
@@ -543,8 +760,8 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
     func updateUIView(_ map: MKMapView, context: Context) {
         let coord = context.coordinator
         coord.parent = self
+        coord.planTapGesture?.isEnabled = isPlanning
 
-        // 記憶體警告時只清理可重建圖磚快取，絕不動到路線／軌跡／定位
         if coord.lastMemoryWarningTick != memoryWarningTick {
             coord.lastMemoryWarningTick = memoryWarningTick
             coord.rudyOverlay?.clearMemoryCache()
@@ -586,11 +803,13 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             }
         }
 
-        // 2. Polyline 差異更新（每秒心跳零無效重繪）
-        let routeSig = "\(activeRoute?.id ?? "")|\(activeRoute?.points.count ?? 0)"
+        let zoom = Self.approxZoom(map.region.span.longitudeDelta)
+
+        // 2. Polyline／描邊／方向箭頭／起終點／精度圈 差異更新
+        let routeSig = "\(activeRoute?.id ?? "")|\(activeRoute?.points.count ?? 0)|\(routeVisualSettings.colorPreset.rawValue)|\(routeVisualSettings.widthPreset.rawValue)|\(routeVisualSettings.showDirectionArrows)"
         let trackCount = liveTrackSegments.reduce(0) { $0 + $1.count }
         let trackSig = "\(liveTrackSegments.count)|\(trackCount)"
-        let nearSig = nearestPoint.map { String(format: "%.5f,%.5f", $0.lat, $0.lon) } ?? ""
+        let nearSig = (showReturnLine ? "1" : "0") + (nearestPoint.map { String(format: "%.4f,%.4f", $0.lat, $0.lon) } ?? "")
         let planSig = "\(plannedSegments.count)|\(plannedWaypoints.count)|\(isPlanning)"
 
         if coord.lastRouteSig != routeSig || coord.lastTrackSig != trackSig || coord.lastNearSig != nearSig || coord.lastPlanSig != planSig {
@@ -600,40 +819,105 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             coord.lastPlanSig = planSig
 
             map.removeOverlays(map.overlays.filter { $0 is TaggedPolyline })
-            map.removeAnnotations(map.annotations.filter { !($0 is BaiyueAnnotation) && !($0 is MKUserLocation) })
+            map.removeAnnotations(map.annotations.filter { $0 is RouteArrowAnnotation || $0 is WaypointBadgeAnnotation })
 
+            // 圖層順序：規劃路徑描邊 -> 規劃路徑主線 -> 實際軌跡 -> 偏離返回線
             if let route = activeRoute, route.points.count >= 2 {
-                let poly = TaggedPolyline(coordinates: route.points.map { $0.coordinate }, count: route.points.count)
-                poly.tag = "route"
-                map.addOverlay(poly)
+                let split = RouteArrowSampler.splitRoute(points: route.points, nearestPoint: nearestPoint)
+                if split.completed.count >= 2 {
+                    let cCase = TaggedPolyline(coordinates: split.completed.map { $0.coordinate }, count: split.completed.count)
+                    cCase.tag = "route_casing_done"
+                    map.addOverlay(cCase)
+                    let cLine = TaggedPolyline(coordinates: split.completed.map { $0.coordinate }, count: split.completed.count)
+                    cLine.tag = "route_done"
+                    map.addOverlay(cLine)
+                }
+                if split.remaining.count >= 2 {
+                    let rCase = TaggedPolyline(coordinates: split.remaining.map { $0.coordinate }, count: split.remaining.count)
+                    rCase.tag = "route_casing"
+                    map.addOverlay(rCase)
+                    let rLine = TaggedPolyline(coordinates: split.remaining.map { $0.coordinate }, count: split.remaining.count)
+                    rLine.tag = "route_main"
+                    map.addOverlay(rLine)
+                }
+                if routeVisualSettings.showDirectionArrows {
+                    let arrows = RouteArrowSampler.sampleArrows(points: route.points)
+                    map.addAnnotations(arrows.map { RouteArrowAnnotation(point: $0) })
+                }
+                if let first = route.points.first {
+                    map.addAnnotation(WaypointBadgeAnnotation(coord: first.coordinate, label: "起", fillColor: UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1.0)))
+                }
+                if let last = route.points.last {
+                    map.addAnnotation(WaypointBadgeAnnotation(coord: last.coordinate, label: "終", fillColor: UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1.0)))
+                }
             }
+
+            // 規劃草稿線（自動吸附路線套用顯眼主色＋描邊）
+            for seg in plannedSegments where seg.points.count >= 2 {
+                let coords = seg.points.map { $0.coordinate }
+                if !seg.isStraightLine {
+                    let casing = TaggedPolyline(coordinates: coords, count: coords.count)
+                    casing.tag = "route_casing"
+                    map.addOverlay(casing)
+                    let main = TaggedPolyline(coordinates: coords, count: coords.count)
+                    main.tag = "route_main"
+                    map.addOverlay(main)
+                } else {
+                    let straight = TaggedPolyline(coordinates: coords, count: coords.count)
+                    straight.tag = "plan_straight"
+                    map.addOverlay(straight)
+                }
+            }
+            if isPlanning {
+                for (i, wp) in plannedWaypoints.enumerated() {
+                    let label = i == 0 ? "起" : (i == plannedWaypoints.count - 1 ? "終" : "\(i)")
+                    let color = i == 0
+                        ? UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1.0)
+                        : (i == plannedWaypoints.count - 1 ? UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1.0) : UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1.0))
+                    map.addAnnotation(WaypointBadgeAnnotation(coord: wp.coordinate, label: label, fillColor: color))
+                }
+            }
+
+            // 實際記錄軌跡（水藍色，與規劃路徑清楚區分）
             for seg in liveTrackSegments where seg.count >= 2 {
                 let poly = TaggedPolyline(coordinates: seg.map { $0.coordinate }, count: seg.count)
                 poly.tag = "track"
                 map.addOverlay(poly)
             }
-            if let u = userLocation, let n = nearestPoint {
+
+            // 偏離返回提示線（黃虛線）
+            if showReturnLine, let u = userLocation, let n = nearestPoint {
                 let poly = TaggedPolyline(coordinates: [u.coordinate, n.coordinate], count: 2)
                 poly.tag = "return"
                 map.addOverlay(poly)
             }
-            for seg in plannedSegments where seg.points.count >= 2 {
-                let poly = TaggedPolyline(coordinates: seg.points.map { $0.coordinate }, count: seg.points.count)
-                poly.tag = seg.isStraightLine ? "plan_straight" : "plan_auto"
-                map.addOverlay(poly)
+        }
+
+        // 3. 更新自訂三角形自身定位點與獨立精度圈
+        if let loc = userLocation {
+            if let ua = coord.userAnnotation {
+                ua.coordinate = loc.coordinate
+            } else {
+                let ua = UserTriangleAnnotation()
+                ua.coordinate = loc.coordinate
+                coord.userAnnotation = ua
+                map.addAnnotation(ua)
             }
-            if isPlanning {
-                for (i, wp) in plannedWaypoints.enumerated() {
-                    let ann = MKPointAnnotation()
-                    ann.coordinate = wp.coordinate
-                    ann.title = i == 0 ? "起點" : (i == plannedWaypoints.count - 1 ? "終點" : "途經 \(i)")
-                    map.addAnnotation(ann)
-                }
+            if let uv = map.view(for: coord.userAnnotation!) {
+                uv.image = MapMarkerRenderer.renderUserTriangle(uncertain: isLocationUncertain)
+                let relDeg = (userHeadingDeg ?? 0) - map.camera.heading
+                uv.transform = CGAffineTransform(rotationAngle: CGFloat(relDeg * .pi / 180.0))
+                uv.zPriority = .max
+            }
+            if let acc = locAccuracyM, acc >= 5.0 {
+                if let oldC = coord.accuracyCircle { map.removeOverlay(oldC) }
+                let c = MKCircle(center: loc.coordinate, radius: min(200.0, acc))
+                coord.accuracyCircle = c
+                map.addOverlay(c)
             }
         }
 
-        // 3. 百岳／山屋分級標註差異更新（僅在縮放層級跨越區間或開關改變時更新）
-        let zoom = Self.approxZoom(map.region.span.longitudeDelta)
+        // 4. 百岳／山屋分級標註
         let tier = TaiwanBaiyueData.zoomTier(for: zoom)
         let baiyueKey = "\(baiyueSettings.enabled)|\(baiyueSettings.showPeaks)|\(baiyueSettings.showHutsAndWater)|\(baiyueSettings.darkContrastLabels)|\(tier)"
         if coord.lastBaiyueKey != baiyueKey {
@@ -643,41 +927,57 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             map.addAnnotations(pois.map { BaiyueAnnotation(poi: $0) })
         }
 
-        // 4. 2D / 3D 地形傾角視角
-        if coord.last3DMode != is3DMode {
-            coord.last3DMode = is3DMode
-            let cam = map.camera.copy() as! MKMapCamera
-            cam.pitch = is3DMode ? 60 : 0
-            map.setCamera(cam, animated: true)
-        }
+        // 5. 2D/3D 傾角 + 跟隨模式 + 前進方向向上 合併為單一 MKMapCamera 更新（避免雙動畫衝突）
+        let modeChanged = coord.lastOrientationMode != orientationMode
+        if modeChanged { coord.lastOrientationMode = orientationMode }
 
-        // 5. 跟隨模式相機節流控制（單一控制權，絕不與使用者手勢搶相機）
+        let pitchChanged = coord.last3DMode != is3DMode
+        if pitchChanged { coord.last3DMode = is3DMode }
+
         let shouldForceRecenter = coord.lastRecenterTrigger != recenterTrigger
         if shouldForceRecenter { coord.lastRecenterTrigger = recenterTrigger }
 
-        if followMode && !isPlanning && !coord.isUserInteracting, let loc = userLocation {
+        if !coord.isUserInteracting {
             let now = Date()
-            let movedM = coord.lastFollowedLocation?.distanceMeters(to: loc) ?? Double.greatestFiniteMagnitude
-            let elapsed = now.timeIntervalSince(coord.lastFollowMoveAt)
-            if shouldForceRecenter || movedM >= 5.0 || (elapsed >= 1.5 && movedM >= 2.0) {
-                coord.lastFollowedLocation = loc
-                coord.lastFollowMoveAt = now
-                // 保留使用者縮放層級（只平滑移動中心，不重設 span）
-                map.setCenter(loc.coordinate, animated: true)
-                mapDiag.logMapSnapshot(
-                    mode: shouldForceRecenter ? .recentering : .following,
-                    gestureState: "throttled_follow",
-                    centerLat: loc.lat,
-                    centerLon: loc.lon,
-                    zoom: zoom,
-                    heading: map.camera.heading,
-                    isAnimating: true,
-                    locLat: loc.lat,
-                    locLon: loc.lon,
-                    locSource: locSource,
-                    locAcc: locAccuracyM,
-                    detail: String(format: "moved=%.1fm", movedM.isFinite ? movedM : 0)
-                )
+            var targetCenter = map.centerCoordinate
+            var targetHeading = map.camera.heading
+            var shouldUpdateCamera = false
+
+            if followMode && !isPlanning, let loc = userLocation {
+                let movedM = coord.lastFollowedLocation?.distanceMeters(to: loc) ?? Double.greatestFiniteMagnitude
+                let elapsed = now.timeIntervalSince(coord.lastFollowMoveAt)
+                if shouldForceRecenter || movedM >= 5.0 || (elapsed >= 1.5 && movedM >= 2.0) {
+                    targetCenter = loc.coordinate
+                    coord.lastFollowedLocation = loc
+                    coord.lastFollowMoveAt = now
+                    shouldUpdateCamera = true
+                }
+            }
+
+            if orientationMode == .northUp && (modeChanged || shouldForceRecenter) {
+                if abs(HeadingEngine.shortestAngleDelta(from: map.camera.heading, to: 0)) >= 1.0 {
+                    targetHeading = 0
+                    shouldUpdateCamera = true
+                }
+            } else if orientationMode == .courseUp && followMode && !isPlanning, let hdg = userHeadingDeg {
+                let hdgDelta = abs(HeadingEngine.shortestAngleDelta(from: map.camera.heading, to: hdg))
+                if modeChanged || shouldForceRecenter || (hdgDelta >= 3.5 && now.timeIntervalSince(coord.lastHeadingUpdateAt) >= 0.4) {
+                    targetHeading = hdg
+                    coord.lastHeadingUpdateAt = now
+                    shouldUpdateCamera = true
+                }
+            }
+
+            if pitchChanged {
+                shouldUpdateCamera = true
+            }
+
+            if shouldUpdateCamera {
+                let cam = map.camera.copy() as! MKMapCamera
+                cam.centerCoordinate = targetCenter
+                cam.heading = targetHeading
+                cam.pitch = is3DMode ? 60 : 0
+                map.setCamera(cam, animated: true)
             }
         }
     }
@@ -688,7 +988,7 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
     }
 
     final class TaggedPolyline: MKPolyline {
-        var tag: String = "route"
+        var tag: String = "route_main"
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
@@ -700,6 +1000,8 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
         var lastPlanSig: String = ""
         var lastBaiyueKey: String = ""
         var last3DMode: Bool = false
+        var lastOrientationMode: MapOrientationMode = .northUp
+        var lastHeadingUpdateAt: Date = .distantPast
         var lastRecenterTrigger: Int = 0
         var lastMemoryWarningTick: Int = 0
         var isUserInteracting: Bool = false
@@ -707,6 +1009,9 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
         var lastFollowMoveAt: Date = .distantPast
         weak var rudyOverlay: RudyTileOverlay?
         weak var hillshadeOverlay: HillshadeTileOverlay?
+        weak var planTapGesture: UITapGestureRecognizer?
+        var userAnnotation: UserTriangleAnnotation?
+        var accuracyCircle: MKCircle?
 
         init(_ parent: PeakLinkMapViewRepresentable) { self.parent = parent }
 
@@ -718,7 +1023,6 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 isUserInteracting = true
-                
                 DispatchQueue.main.async { self.parent.onManualDrag() }
             case .ended, .cancelled, .failed:
                 isUserInteracting = false
@@ -738,6 +1042,9 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             if let ba = view.annotation as? BaiyueAnnotation {
                 DispatchQueue.main.async { self.parent.onSelectPoi(ba.poi) }
                 mapView.deselectAnnotation(ba, animated: false)
+            } else if view.annotation is UserTriangleAnnotation {
+                DispatchQueue.main.async { self.parent.onSelectUserLocation() }
+                mapView.deselectAnnotation(view.annotation, animated: false)
             }
         }
 
@@ -750,6 +1057,18 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
                 mapView.removeAnnotations(mapView.annotations.filter { $0 is BaiyueAnnotation })
                 let pois = TaiwanBaiyueData.visiblePois(forZoom: zoom, settings: parent.baiyueSettings)
                 mapView.addAnnotations(pois.map { BaiyueAnnotation(poi: $0) })
+            }
+
+            // 地圖旋轉或縮放後同步修正三角形與路線箭頭相對畫面角度
+            if let ua = userAnnotation, let uv = mapView.view(for: ua) {
+                let relDeg = (parent.userHeadingDeg ?? 0) - mapView.camera.heading
+                uv.transform = CGAffineTransform(rotationAngle: CGFloat(relDeg * .pi / 180.0))
+            }
+            for ann in mapView.annotations {
+                if let aa = ann as? RouteArrowAnnotation, let av = mapView.view(for: aa) {
+                    let rel = aa.bearingDeg - mapView.camera.heading
+                    av.transform = CGAffineTransform(rotationAngle: CGFloat(rel * .pi / 180.0))
+                }
             }
 
             let mode: MapCameraMode = isUserInteracting ? .manualPanPauseFollow : (parent.followMode ? .following : .freeBrowse)
@@ -765,12 +1084,45 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
                 locLon: parent.userLocation?.lon,
                 locSource: parent.locSource,
                 locAcc: parent.locAccuracyM,
-                detail: "regionDidChange_tier\(tier)"
+                detail: "mode=\(parent.orientationMode.rawValue);hdgSrc=\(parent.headingSource.rawValue);tier=\(tier)"
             )
+            parent.onMapHeadingChanged(mapView.camera.heading)
             parent.onRegionChanged(mapView.region)
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let ua = annotation as? UserTriangleAnnotation {
+                let id = "user_triangle_view"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ua, reuseIdentifier: id)
+                view.annotation = ua
+                view.canShowCallout = false
+                view.centerOffset = .zero
+                view.image = MapMarkerRenderer.renderUserTriangle(uncertain: parent.isLocationUncertain)
+                let relDeg = (parent.userHeadingDeg ?? 0) - mapView.camera.heading
+                view.transform = CGAffineTransform(rotationAngle: CGFloat(relDeg * .pi / 180.0))
+                view.zPriority = .max
+                return view
+            }
+            if let aa = annotation as? RouteArrowAnnotation {
+                let id = "route_arrow_view"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: aa, reuseIdentifier: id)
+                view.annotation = aa
+                view.canShowCallout = false
+                view.centerOffset = .zero
+                view.image = MapMarkerRenderer.renderRouteChevron(color: parent.routeVisualSettings.colorPreset.primaryUIColor)
+                let rel = aa.bearingDeg - mapView.camera.heading
+                view.transform = CGAffineTransform(rotationAngle: CGFloat(rel * .pi / 180.0))
+                return view
+            }
+            if let wp = annotation as? WaypointBadgeAnnotation {
+                let id = "waypoint_badge_view"
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: wp, reuseIdentifier: id)
+                view.annotation = wp
+                view.canShowCallout = false
+                view.centerOffset = .zero
+                view.image = MapMarkerRenderer.renderWaypointBadge(label: wp.label, fillColor: wp.fillColor)
+                return view
+            }
             guard let ba = annotation as? BaiyueAnnotation else { return nil }
             let id = "baiyue_poi_view"
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MKAnnotationView(annotation: ba, reuseIdentifier: id)
@@ -822,26 +1174,50 @@ struct PeakLinkMapViewRepresentable: UIViewRepresentable {
             if let tile = overlay as? MKTileOverlay {
                 return MKTileOverlayRenderer(tileOverlay: tile)
             }
+            if let circle = overlay as? MKCircle {
+                let cr = MKCircleRenderer(circle: circle)
+                cr.fillColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 0.12)
+                cr.strokeColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 0.55)
+                cr.lineWidth = 1.2
+                return cr
+            }
             guard let poly = overlay as? TaggedPolyline else { return MKOverlayRenderer(overlay: overlay) }
+            let zoom = PeakLinkMapViewRepresentable.approxZoom(mapView.region.span.longitudeDelta)
+            let mainW = parent.routeVisualSettings.primaryLineWidth(forZoom: zoom)
+            let caseW = parent.routeVisualSettings.casingLineWidth(forZoom: zoom)
+            let primary = parent.routeVisualSettings.colorPreset.primaryUIColor
+            let casing = parent.routeVisualSettings.colorPreset.casingUIColor
+
             let r = MKPolylineRenderer(polyline: poly)
+            r.lineCap = .round
+            r.lineJoin = .round
             switch poly.tag {
+            case "route_casing":
+                r.strokeColor = casing
+                r.lineWidth = caseW
+            case "route_main":
+                r.strokeColor = primary
+                r.lineWidth = mainW
+            case "route_casing_done":
+                r.strokeColor = casing.withAlphaComponent(0.45)
+                r.lineWidth = caseW
+            case "route_done":
+                r.strokeColor = primary.withAlphaComponent(0.40)
+                r.lineWidth = mainW
             case "track":
                 r.strokeColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
-                r.lineWidth = 4
+                r.lineWidth = 3.8
             case "return":
                 r.strokeColor = UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
-                r.lineWidth = 3
+                r.lineWidth = 3.0
                 r.lineDashPattern = [6, 4]
             case "plan_straight":
                 r.strokeColor = UIColor(red: 0.66, green: 0.33, blue: 0.97, alpha: 1.0)
                 r.lineWidth = 3.5
                 r.lineDashPattern = [8, 5]
-            case "plan_auto":
-                r.strokeColor = UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1.0)
-                r.lineWidth = 4.5
             default:
-                r.strokeColor = UIColor(red: 1.0, green: 0.48, blue: 0.24, alpha: 1.0)
-                r.lineWidth = 4
+                r.strokeColor = primary
+                r.lineWidth = mainW
             }
             return r
         }

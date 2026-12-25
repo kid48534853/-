@@ -53,6 +53,46 @@ struct DeviceAndSettingsTabView: View {
                     }
                 }
 
+                Section("規劃路徑配色與圖例") {
+                    Picker("地圖方向模式", selection: Binding(
+                        get: { appState.mapOrientationMode },
+                        set: { appState.setMapOrientationMode($0) }
+                    )) {
+                        ForEach(MapOrientationMode.allCases) { m in
+                            Text(m.shortLabel).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("目前方向來源：\(appState.headingSource.label)\(appState.smoothedHeadingDeg.map { String(format: "（%.0f°）", $0) } ?? "")")
+                        .font(.caption2)
+                        .foregroundColor(PeakLinkTheme.textSecondary)
+
+                    Picker("路徑主色（附深色描邊）", selection: Binding(
+                        get: { appState.routeVisualSettings.colorPreset },
+                        set: { v in var s = appState.routeVisualSettings; s.colorPreset = v; appState.updateRouteVisualSettings(s) }
+                    )) {
+                        ForEach(RouteColorPreset.allCases) { p in
+                            Text(p.label).tag(p)
+                        }
+                    }
+                    Picker("路徑線寬", selection: Binding(
+                        get: { appState.routeVisualSettings.widthPreset },
+                        set: { v in var s = appState.routeVisualSettings; s.widthPreset = v; appState.updateRouteVisualSettings(s) }
+                    )) {
+                        ForEach(RouteWidthPreset.allCases) { w in
+                            Text(w.label).tag(w)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("顯示沿線前進方向箭頭", isOn: Binding(
+                        get: { appState.routeVisualSettings.showDirectionArrows },
+                        set: { v in var s = appState.routeVisualSettings; s.showDirectionArrows = v; appState.updateRouteVisualSettings(s) }
+                    ))
+                    Text("圖例：粗實線＋描邊＝規劃路徑（已完成淡化）｜水藍線＝實際記錄軌跡｜黃虛線＝偏離返回提示｜藍白三角形＝自身定位與方向（灰空心＝精度差或逾時）")
+                        .font(.caption2)
+                        .foregroundColor(PeakLinkTheme.textSecondary)
+                }
+
                 Section("台灣百岳風格與圖層（第 3 階段）") {
                     Toggle("啟用台灣百岳風格", isOn: Binding(
                         get: { appState.baiyueSettings.enabled },
@@ -78,7 +118,6 @@ struct DeviceAndSettingsTabView: View {
                 Section("台灣完整離線資料包（第 1 階段・背景續傳）") {
                     let hasPmtiles = appState.packageDownloader.isInstalled(.rudyPmtiles)
                     let hasMap = appState.packageDownloader.isInstalled(.rudyMap10m)
-                    let hasStyle = appState.packageDownloader.isInstalled(.rudyStyle)
                     let hasDem = appState.packageDownloader.isInstalled(.taiwanDem)
                     let hasRoute = appState.offlineRouter.isAvailable || appState.packageDownloader.isInstalled(.taiwanRouting)
                     Text("向量魯(PMTiles) \(hasPmtiles ? "✓" : "✗") ｜ 地圖10m \(hasMap ? "✓" : "✗") ｜ DEM \(hasDem ? "✓" : "✗") ｜ 離線路由 \(hasRoute ? "✓" : "✗")")
@@ -406,7 +445,7 @@ struct DeviceAndSettingsTabView: View {
                 }
 
                 Section("PeakLink iOS 資訊") {
-                    Text("版本：v2.0.0（MapLibre 離線向量魯地圖＋PMTiles 飛航模式自動吸附路由＋DEM 3D 陰影＋百岳）")
+                    Text("版本：v2.2.0（前進方向向上＋顯眼規劃路徑＋方向箭頭＋三角形自身定位點）")
                         .font(.caption.bold())
                     Text("包含：越野跑／登山雙模式、AppIcon、台灣魯地圖快取＆區域預載、.mbtiles 離線圖資引擎、2D/3D 山岳視角、互動式 GPX 路線規劃器（BRouter 自動吸附＋手繪直線＋草稿恢復）、EP/坡度分析、偏離警告（聲音＋震動）、多段 trkseg GPX 匯出至 Garmin Connect、BLE 心跳帶／溫度計／電量、診斷 CSV、LINE 定時＆離線佇列報平安，以及 Garmin Connect IQ 封包橋接層（peaklink-ciq://）。")
                         .font(.caption2)
